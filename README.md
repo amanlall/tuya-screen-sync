@@ -1,0 +1,181 @@
+# Wipro Lights
+
+Control a **Wipro B22 12.5W Wi-Fi Smart LED Bulb** from Python: set colours from
+the command line, and sync the bulb to the dominant colour on your screen.
+
+## How this works
+
+The Wipro Next Smart Home app is a **rebranded Tuya app** (its Play Store listing
+is signed by `www.tuya.com`). The bulb is therefore a standard Tuya WiFi device
+and speaks the documented Tuya LAN protocol, so this project drives it directly
+over your WiFi with [tinytuya](https://github.com/jasonacox/tinytuya).
+
+That choice matters. Tuya's *cloud* API adds 300-800ms per command and enforces a
+daily quota - fine for "turn the light red", useless for screen sync. Local LAN
+control is 20-50ms and unmetered.
+
+## Setup
+
+### 1. Install
+
+```
+python -m venv .venv
+.venv\Scripts\python.exe -m pip install -r requirements.txt
+```
+
+### 2. Phase 0 - get the local key
+
+This is the only manual step and takes about 15 minutes. Every Tuya device
+encrypts its LAN traffic with a per-device **local key**, and the only supported
+way to read that key is to link your app account to a free Tuya developer project.
+
+1. Go to **iot.tuya.com**, create a free account, then
+   **Cloud -> Development -> Create Cloud Project**.
+   - **Data Center: India.** This must match the region your Wipro account was
+     created in or the device list comes back empty.
+   - Enable the APIs: *IoT Core*, *Authorization*, *Smart Home Scene Linkage*.
+   - Save the **Access ID** and **Access Secret**.
+2. In the project, open **Devices -> Link App Account -> Add App Account**. A QR
+   code appears. Scan it with the **Wipro Next Smart Home app** (the scan icon at
+   the top right of the app's home screen - it is the Tuya scanner underneath).
+   Your bulb should then be listed in the project.
+3. Run the wizard and enter the Access ID, Access Secret, and region `in`:
+
+   ```
+   .venv\Scripts\python.exe -m tinytuya wizard
+   ```
+
+   It writes `devices.json` containing each device's **id** and **key**.
+4. Copy `.env.example` to `.env` and fill in `BULB_DEVICE_ID`, `BULB_LOCAL_KEY`
+   and `BULB_IP`. Leave `BULB_VERSION=auto` and the protocol version will be
+   detected on first connect.
+
+Find the bulb's IP with:
+
+```
+.venv\Scripts\python.exe -m wipro_lights discover
+```
+
+### 3. Check it works
+
+```
+.venv\Scripts\python.exe -m wipro_lights status
+.venv\Scripts\python.exe -m wipro_lights demo
+.venv\Scripts\python.exe -m wipro_lights latency
+```
+
+`demo` cycles the bulb through seven colours. `latency` should report a median
+well under 60ms; several hundred means traffic is not staying on the LAN.
+
+## Usage
+
+```
+python -m wipro_lights discover              # find Tuya devices on the LAN
+python -m wipro_lights status                # show current state
+python -m wipro_lights on / off
+python -m wipro_lights set red
+python -m wipro_lights set "#ff8800" --brightness 80
+python -m wipro_lights set 255 136 0
+python -m wipro_lights white --temp 20       # warm white
+python -m wipro_lights demo                  # colour cycle smoke test
+python -m wipro_lights latency               # measure round-trip time
+python -m wipro_lights monitors              # list displays
+python -m wipro_lights preview               # compare extraction modes, no bulb needed
+python -m wipro_lights sync                  # screen sync in the terminal
+python -m wipro_lights tray                  # screen sync from the system tray
+```
+
+## Screen sync
+
+`sync` captures your screen, reduces it to one colour, and pushes that to the
+bulb. `tray` does the same from a tray icon that is painted in the current
+colour, with menu options for mode, monitor and update rate.
+
+### Extraction modes
+
+Compare them live on your own content with `preview`, then pick one with `--mode`.
+
+| Mode | Behaviour |
+|---|---|
+| `average` | Mean of all pixels. Fast and stable, but mixed content averages to muddy grey. |
+| `boosted` | Mean, then pushed toward full saturation. Livelier, still not very accurate. |
+| `dominant` | **Default.** Hue histogram weighted by saturation and brightness, so a small vivid patch beats a large grey expanse - like the eye does. Falls back to `boosted` when the screen genuinely has no colour in it. |
+
+The difference is easy to see. On a grey screen with a small pink patch,
+`average` returns `#403b3f` (muddy grey) while `dominant` returns `#ff00c8`.
+
+### Tuning
+
+| Flag | Default | Notes |
+|---|---|---|
+| `--fps` | 5 | Updates per second. Start here and raise toward 10 while watching for errors - Tuya bulbs get sluggish or drop their socket when flooded. |
+| `--alpha` | 0.35 | Smoothing. Lower is calmer, 1.0 disables it. Stops flashing content strobing the room. |
+| `--threshold` | 2.0 | Skip sending when the colour barely changed. On a static screen this drops traffic to almost nothing. |
+| `--stride` | 8 | Sample every Nth pixel. Higher is faster and slightly coarser. |
+| `--monitor` | primary | Index from `monitors`. |
+| `--capture` | auto | `dxcam`, `mss`, or `auto`. |
+| `--brightness-follow` | off | Also track screen luminance with bulb brightness. |
+
+### Capture backends
+
+Screen capture, not the network, is the main CPU cost. Measured on this machine
+at 2880x1800:
+
+| Backend | Time per grab |
+|---|---|
+| `mss` (GDI) | ~50ms |
+| `dxcam` (DXGI Desktop Duplication) | ~0.3ms |
+
+`dxcam` is used automatically when installed and falls back to `mss` on any
+failure. It is requested in BGRA because asking it for RGB routes the conversion
+through OpenCV, which is a dependency this project does not need.
+
+DXGI returns no frame when the desktop has not changed since the last call. That
+is not an error - nothing changed means the colour has not changed - so the
+previous frame is reused.
+
+## Troubleshooting
+
+**`tinytuya scan` finds nothing, but the bulb works in the app.**
+Tuya devices announce themselves with UDP broadcasts, which Windows Firewall
+drops by default unless an inbound rule exists. This is why `wipro_lights
+discover` sweeps TCP port 6668 instead - that path is unaffected. Use it.
+
+**The wizard returns zero devices.**
+Wrong data center. The project region must match where the app account was
+created. Try India first, then Western America and Central Europe.
+
+**"Check device key or version" / "Unexpected Payload from Device".**
+Almost always a stale local key. It is regenerated every time the bulb is
+re-paired in the app, so re-run `python -m tinytuya wizard` and update `.env`.
+It can also mean `BULB_IP` points at a different Tuya device - if you own more
+than one, confirm which is which with `discover`.
+
+**Nothing is found on the network at all.**
+The bulb is 2.4GHz-only and cannot join a 5GHz band. Your PC may be on the 5GHz
+SSID; that is usually fine because most routers bridge both bands onto one
+subnet, but a separate guest SSID or AP/client isolation will break it.
+
+**Colours look washed out or wrong.**
+Try `--mode dominant` (the default) and compare against `preview`. If the bulb
+lags behind the screen, lower `--fps` rather than raising it; a flooded bulb
+queues commands and falls further behind.
+
+## Layout
+
+```
+wipro_lights/
+  config.py    load and validate .env
+  colour.py    conversions, named colours, perceptual distance
+  bulb.py      BulbController - the only module that knows about Tuya
+  capture.py   screen capture, dxcam with mss fallback
+  extract.py   the three extraction algorithms
+  sync.py      capture -> extract -> smooth -> threshold -> send
+  tray.py      system tray front end
+  cli.py       argparse entry point
+```
+
+## Security note
+
+`.env`, `devices.json` and `snapshot.json` contain the bulb's local key and your
+Tuya cloud credentials. They are gitignored - keep them that way.

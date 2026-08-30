@@ -1,0 +1,9 @@
+tinytuya>=1.20.0
+mss>=10.2.0
+numpy>=2.0
+Pillow>=10.0
+pystray>=0.19.5
+# Optional but strongly recommended on Windows: DXGI screen capture, ~150x
+# faster than the GDI fallback. The code degrades to mss if it is missing.
+dxcam>=0.0.5
+python-dotenv>=1.0

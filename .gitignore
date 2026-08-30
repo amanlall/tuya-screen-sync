@@ -1,0 +1,12 @@
+# Credentials - the local key must never be committed
+.env
+devices.json
+snapshot.json
+tinytuya.json
+raw.json
+
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
