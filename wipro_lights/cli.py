@@ -10,7 +10,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from .bulb import BulbController, BulbError
+from .bulb import DP_COLOUR, DP_MODE, BulbController, BulbError
 from .capture import BACKENDS, ScreenCapturer
 from .colour import NAMED_COLOURS, parse_colour, rgb_to_hex
 from .config import PROJECT_ROOT, BulbConfig, ConfigError, load_config
@@ -255,6 +255,139 @@ def cmd_tray(args: argparse.Namespace) -> int:
     return run_tray(settings, autostart=not args.paused)
 
 
+def _load_devices_json() -> list[dict]:
+    path = PROJECT_ROOT / "devices.json"
+    if not path.exists():
+        raise ConfigError(
+            f"No devices.json found at {path}\n\n"
+            "Run the tinytuya wizard from this folder first:\n"
+            "  python -m tinytuya wizard\n\n"
+            "It asks for your Access ID, Access Secret, one device id copied\n"
+            "from the Tuya IoT project's device list, and your region "
+            "(use 'in' for India)."
+        )
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if isinstance(data, dict):
+        data = data.get("devices", [])
+    return [d for d in data if d.get("id") and d.get("key")]
+
+
+def cmd_setup(args: argparse.Namespace) -> int:
+    """Pair the keys from devices.json with the bulbs on the LAN, then write .env.
+
+    The wizard knows each device's id and key but often not its address, because
+    the local poll it uses relies on UDP broadcasts that Windows Firewall drops.
+    A local key only decrypts its own device, so simply trying each key against
+    each responding address identifies them unambiguously.
+    """
+    devices = _load_devices_json()
+    print(f"devices.json lists {len(devices)} device(s):")
+    for d in devices:
+        print(f"  {d.get('name', '?')}   id={d['id']}")
+
+    base = ".".join(_local_ip().split(".")[:3])
+    print(f"\nSweeping {base}.0/24 for devices answering on port {TUYA_PORT}...")
+
+    def check(i: int) -> str | None:
+        ip = f"{base}.{i}"
+        return ip if _port_open(ip, TUYA_PORT) else None
+
+    with ThreadPoolExecutor(max_workers=128) as pool:
+        addresses = [ip for ip in pool.map(check, range(1, 255)) if ip]
+
+    if not addresses:
+        print("\nNothing responded. Check that the bulb is powered on and that")
+        print("this PC is on the same network - see README troubleshooting.")
+        return 1
+    print(f"  responding: {', '.join(addresses)}")
+
+    print("\nMatching keys to addresses...")
+    matches: list[dict] = []
+    unclaimed = list(addresses)
+    for d in devices:
+        for ip in list(unclaimed):
+            config = BulbConfig(
+                device_id=d["id"], local_key=d["key"], ip=ip, version=None
+            )
+            try:
+                controller = BulbController(config, timeout=1.5, retries=1).connect()
+            except BulbError:
+                continue
+            dps = controller.status().get("dps", {})
+            version = controller.version
+            controller.close()
+
+            # A colour bulb exposes a work_mode and a colour datapoint; a plug
+            # or a white-only fitting will not.
+            is_colour_bulb = DP_COLOUR in dps or dps.get(DP_MODE) in (
+                "white", "colour", "scene", "music",
+            )
+            matches.append(
+                {
+                    "name": d.get("name", "?"), "id": d["id"], "key": d["key"],
+                    "ip": ip, "version": version, "colour": is_colour_bulb,
+                }
+            )
+            unclaimed.remove(ip)
+            label = "colour bulb" if is_colour_bulb else "not a colour bulb"
+            print(f"  {d.get('name', '?')} -> {ip}  (protocol v{version}, {label})")
+            break
+        else:
+            print(f"  {d.get('name', '?')} -> not found on this network")
+
+    if not matches:
+        print("\nNo key matched any address. The keys are probably stale -")
+        print("re-run `python -m tinytuya wizard` and try again.")
+        return 1
+
+    bulbs = [m for m in matches if m["colour"]]
+    if args.device:
+        wanted = args.device.lower()
+        chosen = [
+            m for m in matches
+            if wanted in (m["id"].lower(), m["name"].lower())
+        ]
+        if not chosen:
+            print(f"\nNo match for --device {args.device!r}.")
+            return 1
+        target = chosen[0]
+    elif len(bulbs) == 1:
+        target = bulbs[0]
+    elif not bulbs:
+        print("\nFound devices, but none look like a colour bulb.")
+        return 1
+    else:
+        print("\nMore than one colour bulb found. Choose one with:")
+        for m in bulbs:
+            print(f"  python -m wipro_lights setup --device {m['id']}")
+        return 1
+
+    env_path = PROJECT_ROOT / ".env"
+    if env_path.exists() and not args.force:
+        print(f"\n{env_path} already exists. Re-run with --force to overwrite it.")
+        print("Values that would be written:")
+        print(f"  BULB_DEVICE_ID={target['id']}")
+        print(f"  BULB_IP={target['ip']}")
+        print(f"  BULB_VERSION={target['version']}")
+        return 1
+
+    env_path.write_text(
+        "# Written by `python -m wipro_lights setup`.\n"
+        "# The local key is a credential - this file is gitignored, keep it so.\n"
+        f"BULB_DEVICE_ID={target['id']}\n"
+        f"BULB_LOCAL_KEY={target['key']}\n"
+        f"BULB_IP={target['ip']}\n"
+        f"BULB_VERSION={target['version']}\n",
+        encoding="utf-8",
+    )
+    print(f"\nWrote {env_path}")
+    print(f"  {target['name']} at {target['ip']}, protocol v{target['version']}")
+    print("\nNow try:")
+    print("  python -m wipro_lights status")
+    print("  python -m wipro_lights demo")
+    return 0
+
+
 def _add_sync_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--monitor", type=int, default=None,
                         help="monitor index (see the `monitors` command); default is primary")
@@ -282,6 +415,7 @@ def build_parser() -> argparse.ArgumentParser:
         epilog=(
             "examples:\n"
             "  python -m wipro_lights discover\n"
+            "  python -m wipro_lights setup\n"
             "  python -m wipro_lights status\n"
             "  python -m wipro_lights set red\n"
             '  python -m wipro_lights set "#ff8800" --brightness 80\n'
@@ -302,6 +436,13 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("discover", help="find Tuya devices on the LAN").set_defaults(
         func=cmd_discover
     )
+    p_setup = sub.add_parser(
+        "setup", help="match devices.json against the LAN and write .env"
+    )
+    p_setup.add_argument("--device", help="device id or name, if several match")
+    p_setup.add_argument("--force", action="store_true", help="overwrite .env")
+    p_setup.set_defaults(func=cmd_setup)
+
     sub.add_parser("monitors", help="list monitors available for sync").set_defaults(
         func=cmd_monitors
     )

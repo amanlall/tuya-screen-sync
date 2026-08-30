@@ -46,15 +46,28 @@ way to read that key is to link your app account to a free Tuya developer projec
    ```
 
    It writes `devices.json` containing each device's **id** and **key**.
-4. Copy `.env.example` to `.env` and fill in `BULB_DEVICE_ID`, `BULB_LOCAL_KEY`
-   and `BULB_IP`. Leave `BULB_VERSION=auto` and the protocol version will be
-   detected on first connect.
+4. Let `setup` do the rest:
 
-Find the bulb's IP with:
+   ```
+   .venv\Scripts\python.exe -m wipro_lights setup
+   ```
 
-```
-.venv\Scripts\python.exe -m wipro_lights discover
-```
+   The wizard knows each device's id and key but usually not its address,
+   because the local poll it runs relies on the same UDP broadcasts Windows
+   Firewall drops. Since a local key only decrypts its own device, `setup`
+   sweeps the network and tries each key against each address, which identifies
+   them unambiguously. It works out the protocol version too, spots which
+   device is the colour bulb, and writes `.env` for you.
+
+   If you own more than one colour bulb it will list them and ask you to pick:
+
+   ```
+   .venv\Scripts\python.exe -m wipro_lights setup --device <device-id>
+   ```
+
+   To fill `.env` in by hand instead, copy `.env.example` and set
+   `BULB_DEVICE_ID`, `BULB_LOCAL_KEY` and `BULB_IP`. Leave `BULB_VERSION=auto`
+   and the protocol version is detected on first connect.
 
 ### 3. Check it works
 

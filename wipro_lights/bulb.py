@@ -29,9 +29,20 @@ class BulbError(RuntimeError):
 class BulbController:
     """Connects to one Tuya bulb over the LAN and sets its colour."""
 
-    def __init__(self, config: BulbConfig, *, verbose: bool = False) -> None:
+    def __init__(
+        self,
+        config: BulbConfig,
+        *,
+        verbose: bool = False,
+        timeout: float = 3.0,
+        retries: int = 2,
+    ) -> None:
         self.config = config
         self.verbose = verbose
+        # Setup/probing wants short, single-shot attempts; normal use wants
+        # patience. Both go through the same class, so make it configurable.
+        self.timeout = timeout
+        self.retries = retries
         self.version: float | None = config.version
         self._device: tinytuya.BulbDevice | None = None
         # The bulb silently ignores colour commands while in white mode, so we
@@ -49,8 +60,8 @@ class BulbController:
         # fresh handshake (and for 3.4/3.5 a key negotiation) on every command.
         device.set_socketPersistent(True)
         device.set_socketNODELAY(True)
-        device.set_socketTimeout(3)
-        device.set_socketRetryLimit(2)
+        device.set_socketTimeout(self.timeout)
+        device.set_socketRetryLimit(self.retries)
         return device
 
     @staticmethod
