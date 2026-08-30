@@ -95,15 +95,17 @@ class TrayApp:
         self._refresh()
 
     def set_mode(self, mode: str) -> None:
+        if mode not in MODES:
+            raise ValueError(f"unknown mode {mode!r}; expected one of {MODES}")
         self.settings.mode = mode
         self._restart_if_running()
 
     def set_monitor(self, index: int) -> None:
-        self.settings.monitor = index
+        self.settings.monitor = int(index)
         self._restart_if_running()
 
     def set_fps(self, fps: float) -> None:
-        self.settings.fps = fps
+        self.settings.fps = float(fps)
         self._restart_if_running()
 
     def _refresh(self) -> None:
@@ -137,14 +139,40 @@ class TrayApp:
 
     # ------------------------------------------------------------------- menu
 
+    @staticmethod
+    def _bind(setter, value):
+        """Build a menu action bound to `value`.
+
+        pystray decides how to call a callback from its argument count, and
+        `co_argcount` includes parameters that have defaults. A lambda written
+        as `lambda _icon, v=value: ...` therefore looks like a two-argument
+        action, so pystray calls it as `action(icon, item)` and the MenuItem
+        lands in `v`, replacing the default. Capturing the value in a closure
+        keeps it out of the signature entirely.
+        """
+
+        def action(_icon, _item):
+            setter(value)
+
+        return action
+
+    @staticmethod
+    def _is_current(getter, value):
+        """Build a `checked` predicate bound to `value`, for the same reason."""
+
+        def checked(_item):
+            return getter() == value
+
+        return checked
+
     def build_menu(self) -> pystray.Menu:
         monitors = ScreenCapturer().list_monitors()
 
         mode_items = [
             pystray.MenuItem(
                 mode.capitalize(),
-                lambda _i, m=mode: self.set_mode(m),
-                checked=lambda _i, m=mode: self.settings.mode == m,
+                self._bind(self.set_mode, mode),
+                checked=self._is_current(lambda: self.settings.mode, mode),
                 radio=True,
             )
             for mode in MODES
@@ -153,8 +181,8 @@ class TrayApp:
         monitor_items = [
             pystray.MenuItem(
                 f"{info.width}x{info.height} at ({info.left}, {info.top})",
-                lambda _i, idx=info.index: self.set_monitor(idx),
-                checked=lambda _i, idx=info.index: self.settings.monitor == idx,
+                self._bind(self.set_monitor, info.index),
+                checked=self._is_current(lambda: self.settings.monitor, info.index),
                 radio=True,
             )
             for info in monitors
@@ -163,8 +191,8 @@ class TrayApp:
         fps_items = [
             pystray.MenuItem(
                 f"{value:g} per second",
-                lambda _i, v=value: self.set_fps(v),
-                checked=lambda _i, v=value: self.settings.fps == v,
+                self._bind(self.set_fps, value),
+                checked=self._is_current(lambda: self.settings.fps, value),
                 radio=True,
             )
             for value in (2, 5, 8, 10, 15)
