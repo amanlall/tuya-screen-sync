@@ -147,6 +147,86 @@ DXGI returns no frame when the desktop has not changed since the last call. That
 is not an error - nothing changed means the colour has not changed - so the
 previous frame is reused.
 
+## Desktop app
+
+The tray app can be built into a standalone Windows executable that installs
+per-user and starts with Windows. It bundles Python, so an installed copy runs
+on a machine that has no Python at all.
+
+### Build and install
+
+```
+powershell -ExecutionPolicy Bypass -File tools\build.ps1 -Clean
+powershell -ExecutionPolicy Bypass -File tools\install.ps1
+```
+
+`build.ps1` regenerates the icon, runs PyInstaller, and then runs the frozen
+executable's own self-test, so a packaging mistake fails the build instead of
+turning into an app that silently refuses to start.
+
+`install.ps1` installs to `%LOCALAPPDATA%\Programs\WiproLights` - no
+administrator rights, nothing written outside your profile. It adds Start Menu
+shortcuts, registers the app in Add/Remove Programs, and sets it to run at
+login. Useful switches:
+
+| Switch | Effect |
+|---|---|
+| `-NoStartup` | Do not start with Windows |
+| `-DesktopShortcut` | Also add a desktop shortcut |
+| `-NoLaunch` | Do not start the app after installing |
+| `-InstallDir <path>` | Install somewhere else |
+
+### Uninstall
+
+Through **Settings > Apps > Wipro Lights**, or directly:
+
+```
+powershell -ExecutionPolicy Bypass -File "%LOCALAPPDATA%\Programs\WiproLights\uninstall.ps1"
+```
+
+Settings and logs are kept so a reinstall does not mean configuring the bulb
+again. Pass `-PurgeSettings` to remove those too.
+
+### Using it
+
+The tray icon is a filled circle in whatever colour the bulb is currently
+showing; a hollow grey ring means it cannot reach the bulb. Right-click for
+sync on/off, mode, monitor, update rate and **Settings...**.
+
+The settings window handles everything the CLI does, so an installed copy never
+needs a terminal: it scans the network for bulbs, fetches the local key from
+your Tuya account, tests the connection by flashing the bulb, and exposes every
+sync tuning knob plus the "start with Windows" option.
+
+### Where things live
+
+| | |
+|---|---|
+| Program | `%LOCALAPPDATA%\Programs\WiproLights` |
+| Settings | `%APPDATA%\WiproLights\config.json` |
+| Log | `%APPDATA%\WiproLights\wipro-lights.log` |
+
+Settings deliberately live outside the program folder: an installed app should
+not be rewriting its own install directory, and keeping them separate means an
+upgrade or reinstall preserves your configuration.
+
+### Behaviour worth knowing
+
+- **It remembers how you left it.** Sync on/off, mode, monitor and update rate
+  are saved and restored at the next login.
+- **It survives a boot with no network.** At login the WiFi stack is often not
+  ready yet, so a failed connection retries with backoff (3s up to 60s) rather
+  than giving up. The icon stays a grey ring until the bulb answers.
+- **It recovers if the bulb disappears.** A run of failed sends is treated as a
+  dead connection, so the app reconnects instead of spinning on a broken socket.
+- **Only one copy runs.** A named mutex means the startup entry plus a manual
+  launch cannot leave two tray icons fighting over the same bulb.
+- **Diagnostics go to the log.** A windowed app has no console, so if something
+  looks wrong the log file is the place to look. `WiproLights.exe --selftest`
+  writes a full check of capture, imports and configuration there.
+
+Measured while syncing at 5fps: about 3% of one CPU core and 150MB of RAM.
+
 ## Troubleshooting
 
 **`tinytuya scan` finds nothing, but the bulb works in the app.**

@@ -38,6 +38,9 @@ class SyncStats:
     sends: int = 0
     skips: int = 0
     errors: int = 0
+    # Reset on every success. A run of failures means the bulb has gone away
+    # rather than that one packet was unlucky.
+    consecutive_errors: int = 0
     capture_ms: list[float] = field(default_factory=list)
 
     def summary(self) -> str:
@@ -62,10 +65,16 @@ class ScreenSync:
         bulb: BulbController,
         settings: SyncSettings,
         on_colour: Callable[[RGB], None] | None = None,
+        on_failure: Callable[[], None] | None = None,
+        max_consecutive_errors: int = 12,
     ) -> None:
         self.bulb = bulb
         self.settings = settings
         self.on_colour = on_colour
+        # Somewhere to report that the connection looks dead, so a long-running
+        # tray app can reconnect instead of spinning on a broken socket.
+        self.on_failure = on_failure
+        self.max_consecutive_errors = max_consecutive_errors
         self.stats = SyncStats()
         self._stop = threading.Event()
         self._smoothed: tuple[float, float, float] | None = None
@@ -165,6 +174,7 @@ class ScreenSync:
                         self.bulb.set_rgb(colour, nowait=True)
                         self._last_sent = colour
                         self.stats.sends += 1
+                        self.stats.consecutive_errors = 0
                         if self.on_colour:
                             self.on_colour(colour)
                         if verbose:
@@ -176,8 +186,14 @@ class ScreenSync:
                             )
                     except Exception as exc:  # noqa: BLE001
                         self.stats.errors += 1
+                        self.stats.consecutive_errors += 1
                         if verbose:
                             print(f"\nsend failed: {exc}")
+                        if self.stats.consecutive_errors >= self.max_consecutive_errors:
+                            self._stop.set()
+                            if self.on_failure:
+                                self.on_failure()
+                            break
 
                 self._maybe_follow_brightness(raw)
 

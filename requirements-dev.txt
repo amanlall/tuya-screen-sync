@@ -1,0 +1,3 @@
+# Extra tooling needed only to build the installable app, not to run it.
+-r requirements.txt
+pyinstaller>=6.22

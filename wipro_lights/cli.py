@@ -4,55 +4,24 @@ from __future__ import annotations
 
 import argparse
 import json
-import socket
 import sys
 import time
-from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path
 
-from .bulb import DP_COLOUR, DP_MODE, BulbController, BulbError
+from . import discovery
+from .bulb import BulbController, BulbError
 from .capture import BACKENDS, ScreenCapturer
 from .colour import NAMED_COLOURS, parse_colour, rgb_to_hex
 from .config import PROJECT_ROOT, BulbConfig, ConfigError, load_config
+from .discovery import TUYA_PORT
 from .extract import MODES, extract
 from .sync import ScreenSync, SyncSettings
 
-TUYA_PORT = 6668
-
-
-def _local_ip() -> str:
-    """Our address on the LAN, found by asking the routing table."""
-    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
-        s.settimeout(0.5)
-        try:
-            s.connect(("8.8.8.8", 80))
-            return s.getsockname()[0]
-        except OSError:
-            return "127.0.0.1"
-
-
-def _port_open(host: str, port: int, timeout: float = 1.0) -> bool:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.settimeout(timeout)
-        return s.connect_ex((host, port)) == 0
-
 
 def cmd_discover(args: argparse.Namespace) -> int:
-    """Find Tuya devices on the LAN by TCP sweep.
-
-    tinytuya's own scanner waits for UDP broadcasts, which Windows Firewall
-    tends to drop unless an inbound rule exists. Connecting to TCP 6668
-    directly sidesteps that entirely and needs no credentials.
-    """
-    base = ".".join(_local_ip().split(".")[:3])
+    """Find Tuya devices on the LAN by TCP sweep."""
+    base = discovery.local_subnet()
     print(f"Sweeping {base}.0/24 for Tuya devices on port {TUYA_PORT}...\n")
-
-    def check(i: int) -> str | None:
-        ip = f"{base}.{i}"
-        return ip if _port_open(ip, TUYA_PORT) else None
-
-    with ThreadPoolExecutor(max_workers=128) as pool:
-        found = [ip for ip in pool.map(check, range(1, 255)) if ip]
+    found = discovery.sweep(base)
 
     if not found:
         print("No Tuya devices found. Check that:")
@@ -69,23 +38,17 @@ def cmd_discover(args: argparse.Namespace) -> int:
     if devices_file.exists():
         print(f"\nCross-referencing {devices_file.name}:")
         try:
-            for entry in json.loads(devices_file.read_text()):
-                print(
-                    f"  {entry.get('name', '?')}\n"
-                    f"    id      : {entry.get('id')}\n"
-                    f"    key     : {entry.get('key')}\n"
-                    f"    ip      : {entry.get('ip', 'unknown')}"
-                )
+            for entry in json.loads(devices_file.read_text(encoding="utf-8-sig")):
+                print(f"  {entry.get('name', '?')}")
+                print(f"    id  : {entry.get('id')}")
+                print(f"    key : {entry.get('key')}")
         except (OSError, json.JSONDecodeError) as exc:
             print(f"  could not read devices.json: {exc}")
     else:
-        print(
-            "\nNo devices.json yet. Run `python -m tinytuya wizard` to fetch the\n"
-            "device ids and local keys, then put them in .env "
-            "(see README Phase 0)."
-        )
+        print()
+        print("No devices.json yet. Run `python -m tinytuya wizard` to fetch the")
+        print("device ids and local keys, then run `python -m wipro_lights setup`.")
     return 0
-
 
 def cmd_monitors(_args: argparse.Namespace) -> int:
     capturer = ScreenCapturer()
@@ -254,152 +217,23 @@ def cmd_sync(args: argparse.Namespace) -> int:
 
 
 def cmd_tray(args: argparse.Namespace) -> int:
-    from .tray import run_tray  # imported lazily so the CLI works without a GUI
+    from .config import load_app_config
+    from .tray import run_tray
 
-    settings = SyncSettings(
-        monitor=args.monitor or ScreenCapturer().default_monitor(),
-        mode=args.mode,
-        fps=args.fps,
-        alpha=args.alpha,
-        threshold=args.threshold,
-        stride=args.stride,
-        backend=args.capture,
-        brightness_follow=args.brightness_follow,
-    )
-    return run_tray(settings, autostart=not args.paused)
-
-
-def _load_devices_json() -> list[dict]:
-    path = PROJECT_ROOT / "devices.json"
-    if not path.exists():
-        raise ConfigError(
-            f"No devices.json found at {path}\n\n"
-            "Run the tinytuya wizard from this folder first:\n"
-            "  python -m tinytuya wizard\n\n"
-            "It asks for your Access ID, Access Secret, one device id copied\n"
-            "from the Tuya IoT project's device list, and your region "
-            "(use 'in' for India)."
-        )
-    data = json.loads(path.read_text(encoding="utf-8"))
-    if isinstance(data, dict):
-        data = data.get("devices", [])
-    return [d for d in data if d.get("id") and d.get("key")]
-
-
-def cmd_setup(args: argparse.Namespace) -> int:
-    """Pair the keys from devices.json with the bulbs on the LAN, then write .env.
-
-    The wizard knows each device's id and key but often not its address, because
-    the local poll it uses relies on UDP broadcasts that Windows Firewall drops.
-    A local key only decrypts its own device, so simply trying each key against
-    each responding address identifies them unambiguously.
-    """
-    devices = _load_devices_json()
-    print(f"devices.json lists {len(devices)} device(s):")
-    for d in devices:
-        print(f"  {d.get('name', '?')}   id={d['id']}")
-
-    base = ".".join(_local_ip().split(".")[:3])
-    print(f"\nSweeping {base}.0/24 for devices answering on port {TUYA_PORT}...")
-
-    def check(i: int) -> str | None:
-        ip = f"{base}.{i}"
-        return ip if _port_open(ip, TUYA_PORT) else None
-
-    with ThreadPoolExecutor(max_workers=128) as pool:
-        addresses = [ip for ip in pool.map(check, range(1, 255)) if ip]
-
-    if not addresses:
-        print("\nNothing responded. Check that the bulb is powered on and that")
-        print("this PC is on the same network - see README troubleshooting.")
-        return 1
-    print(f"  responding: {', '.join(addresses)}")
-
-    print("\nMatching keys to addresses...")
-    matches: list[dict] = []
-    unclaimed = list(addresses)
-    for d in devices:
-        for ip in list(unclaimed):
-            config = BulbConfig(
-                device_id=d["id"], local_key=d["key"], ip=ip, version=None
-            )
-            try:
-                controller = BulbController(config, timeout=1.5, retries=1).connect()
-            except BulbError:
-                continue
-            dps = controller.status().get("dps", {})
-            version = controller.version
-            controller.close()
-
-            # A colour bulb exposes a work_mode and a colour datapoint; a plug
-            # or a white-only fitting will not.
-            is_colour_bulb = DP_COLOUR in dps or dps.get(DP_MODE) in (
-                "white", "colour", "scene", "music",
-            )
-            matches.append(
-                {
-                    "name": d.get("name", "?"), "id": d["id"], "key": d["key"],
-                    "ip": ip, "version": version, "colour": is_colour_bulb,
-                }
-            )
-            unclaimed.remove(ip)
-            label = "colour bulb" if is_colour_bulb else "not a colour bulb"
-            print(f"  {d.get('name', '?')} -> {ip}  (protocol v{version}, {label})")
-            break
-        else:
-            print(f"  {d.get('name', '?')} -> not found on this network")
-
-    if not matches:
-        print("\nNo key matched any address. The keys are probably stale -")
-        print("re-run `python -m tinytuya wizard` and try again.")
-        return 1
-
-    bulbs = [m for m in matches if m["colour"]]
-    if args.device:
-        wanted = args.device.lower()
-        chosen = [
-            m for m in matches
-            if wanted in (m["id"].lower(), m["name"].lower())
-        ]
-        if not chosen:
-            print(f"\nNo match for --device {args.device!r}.")
-            return 1
-        target = chosen[0]
-    elif len(bulbs) == 1:
-        target = bulbs[0]
-    elif not bulbs:
-        print("\nFound devices, but none look like a colour bulb.")
-        return 1
-    else:
-        print("\nMore than one colour bulb found. Choose one with:")
-        for m in bulbs:
-            print(f"  python -m wipro_lights setup --device {m['id']}")
-        return 1
-
-    env_path = PROJECT_ROOT / ".env"
-    if env_path.exists() and not args.force:
-        print(f"\n{env_path} already exists. Re-run with --force to overwrite it.")
-        print("Values that would be written:")
-        print(f"  BULB_DEVICE_ID={target['id']}")
-        print(f"  BULB_IP={target['ip']}")
-        print(f"  BULB_VERSION={target['version']}")
-        return 1
-
-    env_path.write_text(
-        "# Written by `python -m wipro_lights setup`.\n"
-        "# The local key is a credential - this file is gitignored, keep it so.\n"
-        f"BULB_DEVICE_ID={target['id']}\n"
-        f"BULB_LOCAL_KEY={target['key']}\n"
-        f"BULB_IP={target['ip']}\n"
-        f"BULB_VERSION={target['version']}\n",
-        encoding="utf-8",
-    )
-    print(f"\nWrote {env_path}")
-    print(f"  {target['name']} at {target['ip']}, protocol v{target['version']}")
-    print("\nNow try:")
-    print("  python -m wipro_lights status")
-    print("  python -m wipro_lights demo")
-    return 0
+    # Start from the saved settings so the CLI and the installed app agree,
+    # then let any explicitly passed flags win for this run.
+    config = load_app_config()
+    if args.monitor is not None:
+        config.sync.monitor = args.monitor
+    for name in ("mode", "fps", "alpha", "threshold", "stride"):
+        value = getattr(args, name, None)
+        if value is not None:
+            setattr(config.sync, name, value)
+    config.sync.backend = args.capture
+    config.sync.brightness_follow = args.brightness_follow
+    if args.paused:
+        config.sync_enabled = False
+    return run_tray(config)
 
 
 def _add_sync_options(parser: argparse.ArgumentParser) -> None:
