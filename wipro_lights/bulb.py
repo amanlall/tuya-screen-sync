@@ -200,17 +200,34 @@ class BulbController:
         )
         self._mode = "white"
 
-    def measure_latency(self, samples: int = 10) -> list[float]:
-        """Time a series of colour commands, in milliseconds.
+    def measure_latency(self, samples: int = 10) -> dict[str, list[float]]:
+        """Measure both timings that matter, in milliseconds.
 
-        This is the Phase 1 gate: a local LAN connection should land well under
-        60ms. Hundreds of milliseconds means traffic is going via the cloud.
+        "ack" is the full round-trip waiting for the bulb to confirm, which
+        tracks the quality of the WiFi link to the bulb. "send" is the cost of
+        a fire-and-forget command, which is what the screen-sync loop actually
+        pays per frame. The two differ by an order of magnitude, so quoting
+        only the first makes a perfectly healthy local setup look broken.
+
+        The acknowledged pass runs first, deliberately. Fire-and-forget sends
+        leave unread replies queued on the socket, and a later waiting call
+        picks one of those up immediately - which looks fast but is measuring
+        a stale response rather than a real round-trip.
         """
         self.ensure_colour_mode()
-        timings: list[float] = []
+
+        ack: list[float] = []
         for i in range(samples):
             rgb = ((i * 37) % 256, (i * 91) % 256, (i * 53) % 256)
             start = time.perf_counter()
             self.device.set_colour(*rgb, nowait=False)
-            timings.append((time.perf_counter() - start) * 1000)
-        return timings
+            ack.append((time.perf_counter() - start) * 1000)
+
+        send: list[float] = []
+        for i in range(samples):
+            rgb = ((i * 53) % 256, (i * 29) % 256, (i * 71) % 256)
+            start = time.perf_counter()
+            self.device.set_colour(*rgb, nowait=True)
+            send.append((time.perf_counter() - start) * 1000)
+
+        return {"ack": ack, "send": send}

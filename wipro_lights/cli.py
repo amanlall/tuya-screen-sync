@@ -195,25 +195,39 @@ def cmd_demo(args: argparse.Namespace) -> int:
 
 def cmd_latency(args: argparse.Namespace) -> int:
     with _connect(args) as bulb:
-        print(f"Timing {args.samples} colour commands...\n")
-        timings = bulb.measure_latency(args.samples)
+        print(f"Timing {args.samples} commands of each kind...")
+        results = bulb.measure_latency(args.samples)
 
-    timings_sorted = sorted(timings)
-    median = timings_sorted[len(timings_sorted) // 2]
-    print(f"  min    : {min(timings):7.1f} ms")
-    print(f"  median : {median:7.1f} ms")
-    print(f"  max    : {max(timings):7.1f} ms")
-    print(f"  mean   : {sum(timings) / len(timings):7.1f} ms\n")
+    def stats(values: list[float]) -> tuple[float, float, float]:
+        ordered = sorted(values)
+        return ordered[0], ordered[len(ordered) // 2], ordered[-1]
 
-    if median < 60:
-        print("Excellent - solid local LAN control. Screen sync will feel live.")
-    elif median < 200:
-        print("Usable, but slower than expected for LAN. Check WiFi signal to the bulb.")
+    ack_min, ack_med, ack_max = stats(results["ack"])
+    send_min, send_med, send_max = stats(results["send"])
+
+    print()
+    print("                          median      min      max")
+    print(f"  acknowledged round-trip {ack_med:7.1f}  {ack_min:7.1f}  {ack_max:7.1f} ms")
+    print(f"  fire-and-forget send    {send_med:7.1f}  {send_min:7.1f}  {send_max:7.1f} ms")
+    print()
+
+    budget = send_med / 100 * 100
+    print(f"Screen sync uses fire-and-forget, so it pays {send_med:.0f}ms per frame")
+    print(f"({budget:.0f}% of the 100ms budget at 10fps).")
+    print()
+
+    if ack_med < 60:
+        print("Link to the bulb is excellent.")
+    elif ack_med < 250:
+        print("Link to the bulb is workable but not fast. Expect the light")
+        print("to trail the screen by roughly a fifth of a second.")
+        print()
+        print("This is the WiFi hop to the bulb, not the cloud - cloud control")
+        print("could not work at all with a local key. Moving the bulb closer to")
+        print("the router, or off a congested 2.4GHz channel, is the only fix.")
     else:
-        print(
-            "Too slow for local control. Traffic may be routing via the cloud,\n"
-            "or the bulb has a weak WiFi connection. Screen sync will lag."
-        )
+        print("Link to the bulb is poor. Sync will visibly lag; try a lower")
+        print("--fps and check the WiFi signal where the bulb is fitted.")
     return 0
 
 
