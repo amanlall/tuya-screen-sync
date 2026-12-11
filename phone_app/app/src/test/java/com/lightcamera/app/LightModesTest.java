@@ -57,7 +57,7 @@ public class LightModesTest {
             JSONObject j = new JSONObject(sent.get(i));
             if (j.getInt("r") > 30 && j.getInt("b") > 30) between = true;
         }
-        assertTrue(between);
+        assertTrue("no in-between colour in " + sent.subList(before, sent.size()), between);
         // And it ends exactly where Instant would have gone at once.
         List<String> instant = new ArrayList<>();
         Core.Sync direct = new Core.Sync(instant::add, () -> true, 0.5, 0.1, () -> now[0]);

@@ -478,6 +478,11 @@ final class Core {
             int[] step = new int[goal.length];
             step[0] = goal[0];
             for (int i = 1; i < goal.length; i++) step[i] = round(faded[i]);
+            if (!apart(step, goal)) {
+                // Too close to see: land on the colour itself.
+                step = goal.clone();
+                for (int i = 1; i < goal.length; i++) faded[i] = goal[i];
+            }
             // A visible step goes out every feel.step seconds; the last few
             // tiny ones (and camera noise) no more than twice a second.
             sendAfter(step, visible(step) ? feel.step : minInterval);
@@ -497,7 +502,11 @@ final class Core {
         }
 
         private boolean differs(int[] command) {
-            int[] last = lastSent;
+            return apart(command, lastSent);
+        }
+
+        /** Can these two commands be told apart on the bulb? */
+        private static boolean apart(int[] command, int[] last) {
             if (last == null || last[0] != command[0]) return true;
             if (command[0] == RGB) {
                 return distance(command[1], command[2], command[3], last[1], last[2], last[3]) >= 1;
