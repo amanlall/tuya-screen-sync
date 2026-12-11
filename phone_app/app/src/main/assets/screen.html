@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Light Camera calibration</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #fff; cursor: none; }
+  span { position: fixed; left: 12px; bottom: 12px; background: #000; color: #fff;
+         padding: 6px 10px; border-radius: 6px; font: 16px system-ui, sans-serif; }
+</style>
+</head>
+<body>
+<span id="hint">Light Camera calibration screen. Click or tap for full screen, then tap Calibrate on the phone.</span>
+<script>
+// The phone app decides the colour; this page just shows it.
+document.body.onclick = function () {
+  var root = document.documentElement;
+  (root.requestFullscreen || root.webkitRequestFullscreen || function () {}).call(root);
+  document.getElementById("hint").style.display = "none";
+};
+function poll() {
+  var xhr = new XMLHttpRequest();
+  xhr.open("GET", "/colour?" + Date.now());
+  xhr.timeout = 2000;
+  xhr.onload = function () {
+    try { document.body.style.background = JSON.parse(xhr.responseText).colour; } catch (e) {}
+    setTimeout(poll, 150);
+  };
+  xhr.onerror = xhr.ontimeout = function () { setTimeout(poll, 1000); };
+  xhr.send();
+}
+poll();
+</script>
+</body>
+</html>

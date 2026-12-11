@@ -1,0 +1,486 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Light Camera</title>
+<style>
+  body { margin: 0; padding: 12px; background: #111; color: #eee; font: 16px/1.4 system-ui, sans-serif; }
+  [hidden] { display: none !important; }
+  h2 { font-size: 18px; margin: 4px 0 8px; }
+  #view { position: relative; touch-action: none; user-select: none; }
+  video { display: block; width: 100%; background: #000; min-height: 180px; }
+  #box { position: absolute; border: 3px solid #ffd400; box-shadow: 0 0 0 2px #000; box-sizing: border-box; pointer-events: none; }
+  #current { display: flex; align-items: center; gap: 10px; margin: 10px 0; padding: 8px; background: #222; border-radius: 8px; }
+  #swatch { width: 44px; height: 44px; border-radius: 6px; background: #333; flex: none; }
+  #current span { flex: 1; }
+  #current button { margin: 0; }
+  .bulb { display: flex; align-items: center; gap: 8px; padding: 10px; margin-bottom: 8px; background: #222; border-radius: 8px; }
+  .bulb span { flex: 1; }
+  .bulb small { display: block; color: #aaa; }
+  .bulb button { margin: 0; }
+  button { font: inherit; padding: 12px 16px; margin: 0 6px 8px 0; border: 0; border-radius: 8px; background: #2d6cdf; color: #fff; }
+  button.plain { background: #333; }
+  button:disabled { background: #444; color: #999; }
+  p { margin: 8px 0; }
+  code { color: #ffd400; font-size: 17px; word-break: break-all; }
+</style>
+</head>
+<body>
+
+<section id="picker" hidden>
+  <h2>Choose your bulb</h2>
+  <p id="picker-note">Looking for bulbs on this Wi-Fi...</p>
+  <div id="list"></div>
+  <button id="search" class="plain">Search again</button>
+  <button id="picker-close" class="plain" hidden>Back</button>
+</section>
+
+<section id="app" hidden>
+  <div id="view">
+    <video id="video" playsinline muted autoplay></video>
+    <div id="box"></div>
+  </div>
+  <div id="current">
+    <div id="swatch"></div>
+    <span id="bulb-name"></span>
+    <button id="change" class="plain">Change</button>
+  </div>
+  <button id="start">Start camera</button>
+  <button id="pause" class="plain" disabled>Pause</button>
+  <button id="calibrate" disabled>Calibrate</button>
+  <button id="reset" class="plain" disabled>Reset calibration</button>
+  <p>1. Prop the phone up so it stays still, facing the screen.<br>
+  2. Drag on the picture to draw a box just inside the screen.<br>
+  3. For accurate colours, open <code id="screen-address">(connect to Wi-Fi)</code>
+  in a web browser on that screen, then tap Calibrate.<br>
+  Keep the bulb's light off the screen if you can.</p>
+</section>
+<p id="status"></p>
+
+<script src="lightcore.js"></script>
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const { Calibration, Sync, OFF, pilotParams, kind, toHex } = LightCore;
+const PATTERNS = { black: "#000000", white: "#ffffff", red: "#ff0000", green: "#00ff00", blue: "#0000ff" };
+
+function say(text) { $("status").textContent = text; }
+
+/* ------------------------------------------------- the app's Java side */
+// Native.request/discover answer later, through window.__native(id, value).
+const waiting = new Map();
+let nextId = 1;
+window.__native = (id, value) => {
+  const done = waiting.get(id);
+  if (done) { waiting.delete(id); done(value); }
+};
+function call(name, ...args) {
+  return new Promise((resolve) => {
+    const id = nextId++;
+    waiting.set(id, resolve);
+    Native[name](id, ...args);
+  });
+}
+
+// One command, waiting for the bulb's answer.
+async function ask(ip, method, params = {}, tries = 3) {
+  const raw = await call("request", ip, JSON.stringify({ method, params }), 1000, tries);
+  if (raw == null) throw new Error("No reply from the bulb at " + ip + ".");
+  const reply = JSON.parse(raw);
+  if (reply.error) throw new Error("The bulb rejected " + method + ".");
+  return reply.result || {};
+}
+
+// One colour, without waiting: the camera sends a new one soon anyway.
+function fire(ip, params) {
+  Native.send(ip, JSON.stringify({ method: "setPilot", params }));
+}
+
+/* ---------------------------------------------------------------- bulbs */
+const found = new Map();      // ip -> what the list shows
+let chosen = null;            // the bulb the camera drives
+let original = null;          // how it was before, given back when done
+let paused = false;
+
+const sync = new Sync({
+  send: (params) => chosen && fire(chosen.ip, params),
+  active: () => !!chosen && !paused,
+  minInterval: 0.5,           // 2 changes a second
+});
+try { sync.calibration = Calibration.fromJSON(JSON.parse(localStorage.getItem("calibration"))); } catch (e) {}
+
+async function probe(ip) {
+  try {
+    const info = await ask(ip, "getSystemConfig");
+    const pilot = await ask(ip, "getPilot");
+    const mac = String(info.mac || "").toLowerCase();
+    return {
+      ip, mac,
+      name: mac ? "WiZ bulb " + mac.slice(-4).toUpperCase() : "WiZ bulb at " + ip,
+      kind: kind(info.moduleName || ""),
+      on: !!pilot.state,
+    };
+  } catch (e) {
+    return null;
+  }
+}
+
+async function scan() {
+  const ips = JSON.parse(await call("discover") || "[]");
+  const entries = (await Promise.all(ips.map(probe))).filter(Boolean);
+  found.clear();
+  for (const e of entries) found.set(e.ip, e);
+  return entries;
+}
+
+function giveBack(entry, was) {
+  if (entry && was) ask(entry.ip, "setPilot", pilotParams(was)).catch(() => {});
+}
+
+async function use(ip) {
+  const entry = found.get(ip);
+  const was = await ask(ip, "getPilot");
+  if (chosen && chosen.ip !== ip) giveBack(chosen, original);
+  if (!chosen || chosen.ip !== ip) original = was;
+  chosen = entry;
+  sync.whiteOnly = entry.kind === "white only";
+  sync.reset();
+  localStorage.setItem("bulb", entry.mac);
+}
+
+async function blink(ip) {
+  const active = chosen && chosen.ip === ip;
+  if (active) sync.hold(4);
+  const was = await ask(ip, "getPilot");
+  try {
+    for (let i = 0; i < 3; i++) {
+      await ask(ip, "setPilot", { state: true, temp: 6500, dimming: 100 });
+      await sleep(350);
+      await ask(ip, "setPilot", OFF);
+      await sleep(350);
+    }
+  } finally {
+    await ask(ip, "setPilot", pilotParams(was)).catch(() => {});
+    if (active) sync.hold(0);
+  }
+}
+
+/* --------------------------------------------------------------- picker */
+function showBulb() {
+  $("bulb-name").textContent = chosen
+    ? chosen.name + (chosen.kind === "white only" ? " (white only)" : "") + (paused ? " · paused" : "")
+    : "No bulb chosen";
+}
+
+async function openPicker(canClose) {
+  $("app").hidden = true;
+  $("picker").hidden = false;
+  $("picker-close").hidden = !canClose;
+  await search();
+}
+
+function closePicker() {
+  $("picker").hidden = true;
+  $("app").hidden = false;
+  showBulb();
+}
+
+async function search() {
+  $("search").disabled = true;
+  $("list").innerHTML = "";
+  $("picker-note").textContent = "Looking for bulbs on this Wi-Fi... (up to 20 seconds)";
+  try {
+    const bulbs = await scan();
+    $("picker-note").textContent = bulbs.length
+      ? "Tap Blink to see which bulb is which, then Use."
+      : "No bulb found. Make sure it is switched on at the wall and on the same Wi-Fi " +
+        "as this phone, wait 10 seconds, then search again.";
+    for (const b of bulbs) {
+      const row = document.createElement("div");
+      row.className = "bulb";
+      const text = document.createElement("span");
+      text.textContent = b.name;
+      const detail = document.createElement("small");
+      detail.textContent = b.ip + " · " + b.kind + (b.on ? "" : " · off in its app") +
+        (chosen && chosen.ip === b.ip ? " · in use" : "");
+      text.appendChild(detail);
+      const blinkButton = document.createElement("button");
+      blinkButton.className = "plain";
+      blinkButton.textContent = "Blink";
+      blinkButton.onclick = async () => {
+        blinkButton.disabled = true;
+        try { await blink(b.ip); } catch (e) { say(e.message); }
+        blinkButton.disabled = false;
+      };
+      const useButton = document.createElement("button");
+      useButton.textContent = "Use";
+      useButton.onclick = async () => {
+        try {
+          await use(b.ip);
+          closePicker();
+          say("Using " + b.name + ". " + (track ? "" : "Tap Start camera."));
+        } catch (e) { say(e.message); }
+      };
+      row.append(text, blinkButton, useButton);
+      $("list").appendChild(row);
+    }
+  } catch (e) {
+    $("picker-note").textContent = "Could not search: " + e.message;
+  } finally {
+    $("search").disabled = false;
+  }
+}
+
+// The bulb used last time, or the only one there is; otherwise ask.
+async function startUp() {
+  $("picker").hidden = false;
+  $("picker-note").textContent = "Looking for your bulb...";
+  let bulbs = [];
+  try { bulbs = await scan(); } catch (e) {}
+  const mac = localStorage.getItem("bulb");
+  const pick = bulbs.find((b) => mac && b.mac === mac) || (bulbs.length === 1 ? bulbs[0] : null);
+  if (pick) {
+    try {
+      await use(pick.ip);
+      closePicker();
+      say("Connected to " + pick.name + ". " +
+          (sync.calibration.matrix ? "Using your saved calibration. " : "") + "Tap Start camera.");
+      return;
+    } catch (e) { say(pick.name + " did not answer: " + e.message); }
+  }
+  openPicker(false);
+}
+
+/* -------------------------------------------------------------- the box */
+const video = $("video"), view = $("view");
+let area = { x: 0.2, y: 0.2, w: 0.6, h: 0.6 }, dragFrom = null;
+try { area = JSON.parse(localStorage.getItem("area")) || area; } catch (e) {}
+
+function drawBox() {
+  const s = $("box").style;
+  s.left = area.x * 100 + "%"; s.top = area.y * 100 + "%";
+  s.width = area.w * 100 + "%"; s.height = area.h * 100 + "%";
+}
+function point(e) {
+  const r = view.getBoundingClientRect();
+  const limit = (v) => Math.min(1, Math.max(0, v));
+  return { x: limit((e.clientX - r.left) / r.width), y: limit((e.clientY - r.top) / r.height) };
+}
+view.addEventListener("pointerdown", (e) => { dragFrom = point(e); view.setPointerCapture(e.pointerId); });
+view.addEventListener("pointermove", (e) => {
+  if (!dragFrom) return;
+  const p = point(e);
+  const w = Math.abs(p.x - dragFrom.x), h = Math.abs(p.y - dragFrom.y);
+  if (w < 0.05 || h < 0.05) return;  // a tap, not a drag
+  area = { x: Math.min(p.x, dragFrom.x), y: Math.min(p.y, dragFrom.y), w, h };
+  drawBox();
+});
+view.addEventListener("pointerup", () => { dragFrom = null; localStorage.setItem("area", JSON.stringify(area)); });
+
+/* ------------------------------------------------------------- pictures */
+const middle = document.createElement("canvas");
+middle.width = 256; middle.height = 144;
+const small = document.createElement("canvas");
+small.width = LightCore.WIDTH; small.height = LightCore.HEIGHT;
+const middleCtx = middle.getContext("2d");
+const smallCtx = small.getContext("2d", { willReadFrequently: true });
+
+// The box, shrunk to 64x36 RGB. Two steps so fine detail is averaged, not skipped.
+function grab() {
+  const W = video.videoWidth, H = video.videoHeight;
+  middleCtx.drawImage(video, area.x * W, area.y * H, area.w * W, area.h * H, 0, 0, 256, 144);
+  smallCtx.drawImage(middle, 0, 0, small.width, small.height);
+  const rgba = smallCtx.getImageData(0, 0, small.width, small.height).data;
+  const rgb = new Uint8Array(LightCore.FRAME);
+  for (let i = 0, j = 0; i < rgba.length; i += 4) {
+    rgb[j++] = rgba[i]; rgb[j++] = rgba[i + 1]; rgb[j++] = rgba[i + 2];
+  }
+  return rgb;
+}
+
+function nextPicture() {
+  return new Promise((resolve) => {
+    video.requestVideoFrameCallback?.(() => resolve());
+    setTimeout(resolve, 100);
+  });
+}
+
+let track = null, calibrating = false;
+
+async function loop() {
+  let shownAt = performance.now(), count = 0;
+  while (true) {
+    await nextPicture();
+    if (!video.videoWidth || document.hidden || calibrating) {
+      shownAt = performance.now(); count = 0;
+      continue;
+    }
+    const began = performance.now();
+    const colour = sync.handle(grab());
+    if (!colour) continue;
+    $("swatch").style.background = toHex(colour);
+    count++;
+    if (began - shownAt > 1000) {
+      const rate = Math.round(count * 1000 / (began - shownAt));
+      say(!chosen ? "No bulb chosen: tap Change to pick one."
+        : paused ? "Paused. The bulb is back to how it was."
+        : "Live " + toHex(colour) + " · " + rate + " pictures a second · " +
+          (performance.now() - began).toFixed(1) + " ms each");
+      shownAt = began; count = 0;
+    }
+  }
+}
+
+/* ------------------------------------------------------- camera control */
+function capabilities() { return track.getCapabilities ? track.getCapabilities() : {}; }
+
+async function apply(settings) {
+  try { await track.applyConstraints({ advanced: [settings] }); return true; }
+  catch (e) { return false; }
+}
+
+// Exposure, white balance and focus: automatic ("continuous") or frozen ("manual").
+async function setCameraMode(mode) {
+  const caps = capabilities(), done = [];
+  for (const key of ["exposureMode", "whiteBalanceMode", "focusMode"]) {
+    if (caps[key]?.includes(mode) && await apply({ [key]: mode })) done.push(key);
+  }
+  return done.includes("exposureMode");
+}
+
+function brightest() {
+  const rgb = grab(), totals = [0, 0, 0];
+  for (let i = 0; i < rgb.length; i++) totals[i % 3] += rgb[i];
+  return Math.max(...totals) / (rgb.length / 3);
+}
+
+// With white on screen: let the camera settle, darken it if white is blown out, then freeze.
+async function lockOnWhite() {
+  await setCameraMode("continuous");
+  await sleep(1500);
+  const range = capabilities().exposureCompensation;
+  if (range) {
+    let value = track.getSettings().exposureCompensation || 0;
+    const step = Math.max(range.step || 0.5, 0.5);
+    while (brightest() > 235 && value - step >= range.min) {
+      value -= step;
+      if (!await apply({ exposureCompensation: value })) break;
+      await sleep(500);
+    }
+  }
+  const locked = await setCameraMode("manual");
+  await sleep(500);
+  return locked;
+}
+
+/* ---------------------------------------------------------- calibration */
+// The calibration screen is a page this app serves; a browser on the screen polls it.
+function screenOpen() {
+  const ago = Number(Native.screenSeenAgo());
+  return ago >= 0 && ago < 3000;
+}
+
+async function calibrate() {
+  const screen = screenOpen();
+  if (!screen && !confirm("No calibration screen is open.\n\nFor full colour, open " +
+      Native.screenAddress() + " in a web browser on the screen you are filming, " +
+      "then tap Calibrate again.\n\nOr press OK to calibrate black and white only, by hand.")) {
+    return;
+  }
+  calibrating = true;
+  $("calibrate").disabled = true;
+  sync.startCalibration();
+  const names = screen ? ["black", "white", "red", "green", "blue"] : ["black", "white"];
+  const show = async (name) => {
+    if (screen) {
+      Native.setPattern(PATTERNS[name]);
+      await sleep(900);
+    } else if (!confirm("Put a plain " + name.toUpperCase() + " picture on the screen, then press OK.")) {
+      throw new Error("Calibration cancelled.");
+    } else {
+      await sleep(500);
+    }
+  };
+  try {
+    say("Calibrating, hold still...");
+    await show("white");
+    const locked = await lockOnWhite();
+    const frames = [];
+    for (const name of names) {
+      await show(name);
+      frames.push(grab());
+    }
+    try {
+      const [calibration, how] = Calibration.measure(frames);
+      sync.calibration = calibration;
+      localStorage.setItem("calibration", JSON.stringify(calibration));
+      say("Calibrated (" + (how === "full" ? "full colour" : "black and white only") + ")." +
+          (locked ? "" : " This phone cannot lock the camera's exposure, so brightness will only be approximate."));
+    } catch (e) {
+      await setCameraMode("continuous");
+      say("Calibration failed. " + e.message);
+    }
+    await sleep(3000);
+  } catch (e) {
+    say(e.message);
+  } finally {
+    Native.setPattern(PATTERNS.white);
+    sync.endCalibration();
+    calibrating = false;
+    $("calibrate").disabled = false;
+  }
+}
+
+async function startCamera() {
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: false,
+      video: { facingMode: "environment", width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 60 } },
+    });
+    video.srcObject = stream;
+    track = stream.getVideoTracks()[0];
+    await video.play();
+  } catch (e) {
+    say("Could not open the camera: " + e.message);
+    return;
+  }
+  for (const id of ["pause", "calibrate", "reset"]) $(id).disabled = false;
+  $("start").disabled = true;
+  say(chosen ? "Live." : "No bulb chosen: tap Change to pick one.");
+  loop();
+}
+
+function togglePause() {
+  paused = !paused;
+  $("pause").textContent = paused ? "Resume" : "Pause";
+  if (paused) giveBack(chosen, original);
+  else sync.reset();
+  showBulb();
+}
+
+/* ---------------------------------------------------------------- start */
+if (!window.Native) {
+  say("This page is part of the Light Camera app and only works inside it.");
+} else {
+  drawBox();
+  const address = Native.screenAddress();
+  $("screen-address").textContent = address || "(connect to Wi-Fi)";
+  $("search").onclick = search;
+  $("picker-close").onclick = closePicker;
+  $("change").onclick = () => openPicker(true);
+  $("start").onclick = startCamera;
+  $("pause").onclick = togglePause;
+  $("calibrate").onclick = calibrate;
+  $("reset").onclick = async () => {
+    await setCameraMode("continuous");
+    sync.calibration = new Calibration();
+    localStorage.removeItem("calibration");
+    say("Calibration cleared.");
+  };
+  startUp();
+}
+</script>
+</body>
+</html>
