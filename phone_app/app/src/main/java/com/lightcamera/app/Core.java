@@ -245,6 +245,44 @@ final class Core {
         }
     }
 
+    /**
+     * How the bulb follows a new colour. Instant jumps; the others fade there
+     * over about {@code fade} seconds, updating the bulb at most every
+     * {@code step} seconds while the fade is visible. Going dark is always
+     * instant.
+     */
+    enum Feel {
+        INSTANT(0, 0), FAST(0.25, 0.1), SMOOTH(1.0, 0.2), AMBIENT(4.0, 0.5);
+
+        final double fade, step;
+
+        Feel(double fade, double step) {
+            this.fade = fade;
+            this.step = step;
+        }
+
+        static Feel of(String name) {
+            for (Feel f : values()) if (f.name().equalsIgnoreCase(name)) return f;
+            return INSTANT;
+        }
+    }
+
+    /** The look: as seen, richer colours, or softer and warmer for a dark room. */
+    enum Style {
+        NATURAL, VIVID, CINEMA;
+
+        static Style of(String name) {
+            for (Style s : values()) if (s.name().equalsIgnoreCase(name)) return s;
+            return NATURAL;
+        }
+    }
+
+    /** Never more than 10 commands a second, whatever the mode: WiZ bulbs drop more. */
+    static final double FASTEST = 0.1;
+    // Cinema keeps the bulb at this share of the brightness, and this much warmer.
+    static final double CINEMA_LEVEL = 0.55;
+    static final int CINEMA_WARMER = 1000;
+
     /** Turns thumbnails into bulb commands, at most one per minInterval seconds. */
     static final class Sync {
         private static final int OFF_COMMAND = 0, RGB = 1, WHITE = 2;
@@ -257,8 +295,14 @@ final class Core {
         boolean colourful, off;
         /** A bulb without colour LEDs gets the nearest white instead. */
         boolean whiteOnly;
+        Feel feel = Feel.INSTANT;
+        Style style = Style.NATURAL;
         private double pausedUntil;
         private double[] smoothed;
+        // A fade in progress: where it is heading, where it is now, and when.
+        private int[] target;
+        private double[] faded;
+        private double fadedAt;
         private int[] lastSent;
         private double lastTime = Double.NEGATIVE_INFINITY;
 
@@ -282,6 +326,8 @@ final class Core {
         /** Forget what was sent, e.g. after changing bulb, so the next picture goes out. */
         void reset() {
             smoothed = null;
+            target = null;
+            faded = null;
             lastSent = null;
             lastTime = Double.NEGATIVE_INFINITY;
         }
@@ -301,6 +347,7 @@ final class Core {
         void hold(double seconds) {
             pausedUntil = seconds > 0 ? clock.seconds() + seconds : 0;
             lastSent = null;
+            faded = null;
         }
 
         Analysis analyse(int[] frame) {
@@ -344,16 +391,16 @@ final class Core {
 
             off = analysis.level < (off ? ON_ABOVE : OFF_BELOW);
             if (off) {
-                send(new int[] {OFF_COMMAND}, true);
+                deliver(new int[] {OFF_COMMAND}, true);
                 return new int[] {0, 0, 0};
             }
             if (colourful && !whiteOnly) {
-                send(new int[] {RGB, r, g, b}, true);
+                deliver(new int[] {RGB, r, g, b}, true);
             } else {
                 int peak = Math.max(Math.max(r, g), Math.max(b, 1));
                 // Redder greys get a warmer white, bluer ones a cooler white.
                 int temp = clamp(6000 - ((double) (r - b) / peak) * 12000, 2700, 6500);
-                send(new int[] {WHITE, temp, clamp(peak / 255.0 * 100, 10, 100)}, true);
+                deliver(new int[] {WHITE, temp, clamp(peak / 255.0 * 100, 10, 100)}, true);
             }
             return new int[] {r, g, b};
         }
@@ -364,12 +411,89 @@ final class Core {
             int r = clamp(rgb[0]), g = clamp(rgb[1]), b = clamp(rgb[2]);
             // Never the quick way: music would flash on every drum hit.
             if (!whiteOnly) {
-                send(new int[] {RGB, r, g, b}, false);
+                deliver(new int[] {RGB, r, g, b}, false);
                 return;
             }
             int peak = Math.max(Math.max(r, g), Math.max(b, 1));
             int temp = clamp(6000 - ((double) (r - b) / peak) * 12000, 2700, 6500);
-            send(new int[] {WHITE, temp, clamp(peak / 255.0 * 100, 10, 100)}, false);
+            deliver(new int[] {WHITE, temp, clamp(peak / 255.0 * 100, 10, 100)}, false);
+        }
+
+        /** The colour after the chosen style. Dark stays dark. */
+        int[] styled(int[] command) {
+            if (command[0] == OFF_COMMAND || style == Style.NATURAL) return command;
+            if (style == Style.CINEMA) {
+                if (command[0] == WHITE) {
+                    return new int[] {WHITE, Math.max(2700, command[1] - CINEMA_WARMER),
+                            clamp(command[2] * CINEMA_LEVEL, 10, 100)};
+                }
+                return new int[] {RGB, clamp(command[1] * CINEMA_LEVEL), clamp(command[2] * CINEMA_LEVEL),
+                        clamp(command[3] * CINEMA_LEVEL)};
+            }
+            if (command[0] != RGB) return command;
+            // Vivid: the same hue and brightness, further from grey.
+            int r = command[1], g = command[2], b = command[3];
+            int peak = Math.max(r, Math.max(g, b)), low = Math.min(r, Math.min(g, b));
+            if (peak == 0) return command;
+            double saturation = (peak - low) / (double) peak;
+            if (saturation < 0.12) return command;
+            double richer = Math.min(1, saturation * 1.4 + 0.1);
+            double newLow = peak * (1 - richer);
+            double k = (peak - newLow) / (peak - low);
+            return new int[] {RGB, clamp(peak - (peak - r) * k), clamp(peak - (peak - g) * k),
+                    clamp(peak - (peak - b) * k)};
+        }
+
+        /** Send now (Instant, and always for dark), or set where a fade is heading. */
+        private void deliver(int[] command, boolean quickAllowed) {
+            command = styled(command);
+            if (feel == Feel.INSTANT || command[0] == OFF_COMMAND) {
+                target = null;
+                faded = null;
+                send(command, quickAllowed);
+                return;
+            }
+            target = command;
+            tick();
+        }
+
+        /**
+         * Move a fade on. Called with every picture, and by the service about
+         * ten times a second, so a fade finishes even when no pictures come.
+         */
+        void tick() {
+            int[] goal = target;
+            if (goal == null || feel == Feel.INSTANT) return;
+            double now = clock.seconds();
+            if (now < pausedUntil) return;
+            if (faded == null || lastSent == null || lastSent[0] != goal[0]) {
+                // From dark, or between colour and white: start at the new colour.
+                faded = new double[goal.length];
+                for (int i = 1; i < goal.length; i++) faded[i] = goal[i];
+            } else {
+                double k = 1 - Math.exp(-Math.max(0, now - fadedAt) / feel.fade);
+                for (int i = 1; i < goal.length; i++) faded[i] += (goal[i] - faded[i]) * k;
+            }
+            fadedAt = now;
+            int[] step = new int[goal.length];
+            step[0] = goal[0];
+            for (int i = 1; i < goal.length; i++) step[i] = round(faded[i]);
+            // A visible step goes out every feel.step seconds; the last few
+            // tiny ones (and camera noise) no more than twice a second.
+            sendAfter(step, visible(step) ? feel.step : minInterval);
+        }
+
+        /** Is this far enough from what the bulb shows to be seen as part of a fade? */
+        private boolean visible(int[] command) {
+            int[] last = lastSent;
+            if (last == null || last[0] != command[0]) return true;
+            if (command[0] == RGB) {
+                return distance(command[1], command[2], command[3], last[1], last[2], last[3]) >= 6;
+            }
+            if (command[0] == WHITE) {
+                return Math.abs(command[1] - last[1]) >= 300 || Math.abs(command[2] - last[2]) >= 4;
+            }
+            return true;
         }
 
         private boolean differs(int[] command) {
@@ -398,14 +522,18 @@ final class Core {
         }
 
         private void send(int[] command, boolean quickAllowed) {
+            sendAfter(command, quickAllowed && big(command) ? quickInterval : minInterval);
+        }
+
+        /** Send unless the same, or less than gap seconds since the last command. */
+        private void sendAfter(int[] command, double gap) {
             if (!active.now()) return;
             double now = clock.seconds();
             // Also resend now and then, because UDP packets can be lost.
             boolean stale = now - lastTime > 2;
             if (!stale) {
                 if (!differs(command)) return;
-                double gap = quickAllowed && big(command) ? quickInterval : minInterval;
-                if (now - lastTime < gap) return;
+                if (now - lastTime < Math.max(gap, Math.min(FASTEST, minInterval))) return;
             }
             if (command[0] == OFF_COMMAND) sender.send(OFF);
             else if (command[0] == WHITE) sender.send(whiteParams(command[1], command[2]));

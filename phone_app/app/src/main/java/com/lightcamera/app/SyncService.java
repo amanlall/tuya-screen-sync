@@ -66,6 +66,8 @@ public class SyncService extends Service {
     static final class Settings {
         final String ip, name, restore;
         final boolean whiteOnly;
+        final Core.Feel feel;
+        final Core.Style style;
         final double[] box;
         final Core.Calibration calibration;
         final JSONObject json;
@@ -77,6 +79,8 @@ public class SyncService extends Service {
             JSONObject was = j.optJSONObject("restore");
             restore = was == null ? null : was.toString();
             whiteOnly = j.optBoolean("whiteOnly");
+            feel = Core.Feel.of(j.optString("feel"));
+            style = Core.Style.of(j.optString("style"));
             JSONObject b = j.optJSONObject("box");
             double x = 0.2, y = 0.2, w = 0.6, h = 0.6;
             if (b != null) {
@@ -393,7 +397,23 @@ public class SyncService extends Service {
         }
         handler.removeCallbacks(tick);
         handler.post(tick);
+        handler.removeCallbacks(fader);
+        handler.post(fader);
     }
+
+    /** Keeps a fade (Fast, Smooth, Ambient) moving while no new picture comes. */
+    private final Runnable fader = new Runnable() {
+        @Override
+        public void run() {
+            if (mode == null) return;
+            Core.Feel feel;
+            synchronized (sync) {
+                sync.tick();
+                feel = sync.feel;
+            }
+            handler.postDelayed(this, feel == Core.Feel.INSTANT ? 500 : 100);
+        }
+    };
 
     private final CameraFeed.Frames feed = new CameraFeed.Frames() {
         @Override
@@ -428,6 +448,8 @@ public class SyncService extends Service {
                 if (applied == null || !String.valueOf(s.ip).equals(String.valueOf(applied.ip))) sync.reset();
                 sync.whiteOnly = s.whiteOnly;
                 sync.calibration = s.calibration;
+                sync.feel = s.feel;
+                sync.style = s.style;
                 applied = s;
             }
             lastThumb = thumb;
@@ -489,6 +511,9 @@ public class SyncService extends Service {
                         if (s != applied) {
                             if (applied == null || !String.valueOf(s.ip).equals(String.valueOf(applied.ip))) sync.reset();
                             sync.whiteOnly = s.whiteOnly;
+                            sync.calibration = s.calibration;
+                            sync.feel = s.feel;
+                            sync.style = s.style;
                             applied = s;
                         }
                         sync.show(colour);
@@ -559,6 +584,7 @@ public class SyncService extends Service {
     }
 
     private void endFeeds() {
+        handler.removeCallbacks(fader);
         if (camera != null) camera.stop();
         if (screen != null) screen.stop();
         listening = false;

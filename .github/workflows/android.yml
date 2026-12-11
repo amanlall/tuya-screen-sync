@@ -45,15 +45,18 @@ jobs:
         run: gradle --no-daemon -p phone_app assembleRelease bundleRelease
 
       - name: Check the signature
+        id: check
         run: |
           tools=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          version=$(sed -n 's/.*versionName = "\(.*\)".*/\1/p' phone_app/app/build.gradle.kts)
           mkdir out
-          cp phone_app/app/build/outputs/apk/release/app-release.apk out/LightCamera-1.2.apk
-          cp phone_app/app/build/outputs/bundle/release/app-release.aab out/LightCamera-1.2.aab
-          "$tools/apksigner" verify --verbose --print-certs out/LightCamera-1.2.apk
+          cp phone_app/app/build/outputs/apk/release/app-release.apk "out/LightCamera-$version.apk"
+          cp phone_app/app/build/outputs/bundle/release/app-release.aab "out/LightCamera-$version.aab"
+          "$tools/apksigner" verify --verbose --print-certs "out/LightCamera-$version.apk"
           rm -f "$RUNNER_TEMP/release.p12"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
 
       - uses: actions/upload-artifact@v7
         with:
-          name: light-camera-1.2
+          name: light-camera-${{ steps.check.outputs.version }}
           path: out/

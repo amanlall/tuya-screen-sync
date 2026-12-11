@@ -4,9 +4,9 @@ What the app already does to meet Play's rules (December 2026):
 
 - **Target API 36 (Android 16).** Required for new apps and updates from
   31 August 2026.
-- **Signed release build and bundle.** CI makes `LightCamera-1.2.aab` (for
-  Play) and `LightCamera-1.2.apk` (to install directly), both signed with the
-  same release key.
+- **Signed release build and bundle.** CI makes `LightCamera-<version>.aab`
+  (for Play) and `LightCamera-<version>.apk` (to install directly), both
+  signed with the same release key.
 - **No restricted permissions.** The "ignore battery optimisations" request
   permission was removed (Play reserves it for a few kinds of apps); the app
   opens the battery settings page instead.
@@ -30,10 +30,11 @@ What the app already does to meet Play's rules (December 2026):
    Then the APK from GitHub and the Play version are signed alike and can
    update each other. (If you let Google make a new key instead, the GitHub
    APK and the Play app cannot update each other; uninstall one first.)
-4. **Store listing:** name "Light Camera", short description (for example
-   "Make your Philips WiZ bulb copy your TV, screen or music"), 512x512 icon
-   (`play_icon_512.png` in this folder), a 1024x500 feature graphic and at
-   least 2 phone screenshots.
+4. **Store listing:** the text below, the 512x512 icon
+   (`play_icon_512.png` in this folder), the 1024x500 feature graphic
+   (`feature_graphic_1024x500.png`) and at least 2 phone screenshots (take
+   them on the phone: the home screen with a mode running, and the Colour &
+   scenes screen).
 5. **Privacy policy:** the URL of [PRIVACY.md](PRIVACY.md) on GitHub.
 6. **App content:**
    - Data safety: **no data collected, no data shared**. Camera, screen and
@@ -54,3 +55,35 @@ What the app already does to meet Play's rules (December 2026):
 
 For each update, raise `versionCode` and `versionName` in
 `app/build.gradle.kts`.
+
+## Store listing text
+
+**App name** (30 characters max): Light Camera
+
+**Short description** (80 max):
+Your WiZ smart bulb follows your TV, phone screen or music. No PC needed.
+
+**Full description:**
+
+Light Camera turns a WiZ smart bulb into ambient lighting for whatever you
+are watching or listening to, straight from your phone.
+
+- Camera: prop your phone up facing a TV or monitor, draw a box around the
+  screen, and the bulb copies its colour and brightness, live.
+- Phone screen: the bulb follows the videos and games on this phone. No
+  camera needed.
+- Music: the bulb pulses with the beat of the music in the room.
+- Colour & scenes: pick a colour, a white, or one of 25 scenes the bulb plays
+  by itself, such as Ocean, Fireplace, Party or Candlelight.
+- Light style: choose how the bulb follows, from Instant to a slow Ambient
+  drift, and a Natural, Vivid or Cinema look.
+
+It keeps running with the phone locked, and Stop puts the bulb back as it was.
+
+Private by design: no account, no ads, no servers. The camera, screen and
+microphone are read only on your phone to work out a colour. Nothing is
+recorded, saved or sent anywhere except colour commands to your bulb on your
+own Wi-Fi.
+
+Works with WiZ Wi-Fi bulbs on the same network as your phone. Light Camera is
+an independent app, not made by or affiliated with WiZ or Signify.

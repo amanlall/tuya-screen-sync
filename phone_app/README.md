@@ -10,7 +10,7 @@ no account: the app finds the bulb and talks to it directly.
 | Camera | a TV or monitor the phone films | medium | 320x240 pictures, every one looked at (30 a second); only the box is read |
 | Phone screen | this phone's own screen | low | No camera. A 192-pixel copy of the screen, only when it changes, up to 30 a second. Protected apps (Netflix and others) share black |
 | Music | the sound in the room | low | Loudness and beats only; nothing is recorded |
-| Colour | a colour or white you pick | none | Set once; nothing keeps running |
+| Colour & scenes | a colour, white or a WiZ scene you pick | none | Set once; the bulb plays scenes (Ocean, Fireplace, Party...) by itself, at the speed you pick |
 
 Camera, Phone screen and Music run in a background service with a
 notification, so they keep going with the phone locked. Stop (in the app or
@@ -21,6 +21,26 @@ second after the camera sees it; small changes go out twice a second so
 camera noise does not make the bulb flicker. Music always stays at twice a
 second. Only if Android reports the phone overheating does the app slow to
 4 pictures a second.
+
+## Light style
+
+For Camera, Phone screen and Music:
+
+| Response | What the bulb does |
+|---|---|
+| Instant | Jumps to each new colour (the default) |
+| Fast | Blends over about a quarter of a second |
+| Smooth | Glides over about a second |
+| Ambient | Drifts over several seconds |
+
+| Look | |
+|---|---|
+| Natural | Colours as seen (the default) |
+| Vivid | More saturated colours; whites and greys stay as they are |
+| Cinema | About half the brightness and warmer whites, for a dark room |
+
+Whatever the style, black goes dark at once, and the bulb never gets more
+than 10 commands a second.
 
 ## Use
 
@@ -36,7 +56,7 @@ On Realme, OPPO and OnePlus phones also allow background activity
 
 ## Install
 
-Download `LightCamera-1.2.apk`, open it, and allow installs from that app if
+Download `LightCamera-<version>.apk` (for example `LightCamera-1.3.apk`), open it, and allow installs from that app if
 asked. Every build from 1.2 on is signed with the same release key, so a new
 version installs over the old one and keeps your bulb and calibration.
 
@@ -46,7 +66,7 @@ before installing 1.2, or Android says "App not installed".
 ## Build and test
 
 GitHub builds a signed APK and a Play Store bundle (`.aab`) on every push
-that changes `phone_app/` (Actions > Android app > light-camera-1.2), after
+that changes `phone_app/` (Actions > Android app > light-camera-<version>), after
 running the unit tests. The release key is not in this repository; CI reads
 it from three repository secrets: `LC_KEYSTORE_BASE64` (the PKCS12 file,
 base64), `LC_KEYSTORE_PASSWORD` and `LC_KEY_ALIAS`. Keep a backup of the key:
