@@ -1,0 +1,387 @@
+package com.lightcamera.app;
+
+/**
+ * Light Camera's colour rules: a thumbnail in, a WiZ bulb command out.
+ *
+ * A line-for-line Java copy of assets/lightcore.js (itself a copy of the PC
+ * version), so pictures can be handled while the app's screen is off. Plain
+ * Java with no Android parts, so CoreTest can check it against the JavaScript.
+ * Pictures are int arrays of R, G, B values 0-255.
+ */
+final class Core {
+    private Core() {}
+
+    // Brightness (0-255) below which the bulb goes dark, and above which it
+    // comes back. Two values so a very dark scene does not make it blink.
+    static final int OFF_BELOW = 10, ON_ABOVE = 16;
+    // Share of colourful pixels needed to leave white mode, and to return to it.
+    static final double COLOUR_ABOVE = 0.06, WHITE_BELOW = 0.04;
+    // All LEDs at zero: goes dark at once, unlike switching off, which fades.
+    static final String OFF = "{\"state\":true,\"r\":0,\"g\":0,\"b\":0,\"c\":0,\"w\":0}";
+
+    /* ------------------------------------------------------------ numbers */
+
+    /** Python's round(): halves go to the even neighbour. */
+    static int round(double x) {
+        return (int) Math.rint(x);
+    }
+
+    static int clamp(double value) {
+        return clamp(value, 0, 255);
+    }
+
+    static int clamp(double value, double low, double high) {
+        return round(Math.max(low, Math.min(high, round(value))));
+    }
+
+    static String hex(int[] rgb) {
+        return String.format("#%02x%02x%02x", clamp(rgb[0]), clamp(rgb[1]), clamp(rgb[2]));
+    }
+
+    /** Perceptual-ish distance, roughly 0-100 (the "redmean" weighting). */
+    static double distance(double r1, double g1, double b1, double r2, double g2, double b2) {
+        double rmean = (r1 + r2) / 2;
+        double dr = r1 - r2, dg = g1 - g2, db = b1 - b2;
+        double raw = Math.sqrt((2 + rmean / 256) * dr * dr + 4 * dg * dg + (2 + (255 - rmean) / 256) * db * db);
+        return raw / 764.83 * 100;
+    }
+
+    static double distance(int[] a, int[] b) {
+        return distance(a[0], a[1], a[2], b[0], b[1], b[2]);
+    }
+
+    /** RGB 0-1 to {hue 0-1, saturation, value}, as Python's colorsys. */
+    static double[] hsv(double r, double g, double b) {
+        double maxc = Math.max(r, Math.max(g, b)), minc = Math.min(r, Math.min(g, b));
+        if (minc == maxc) return new double[] {0, 0, maxc};
+        double span = maxc - minc;
+        double s = span / maxc;
+        double rc = (maxc - r) / span, gc = (maxc - g) / span, bc = (maxc - b) / span;
+        double h;
+        if (r == maxc) h = bc - gc;
+        else if (g == maxc) h = 2 + rc - bc;
+        else h = 4 + gc - rc;
+        return new double[] {(((h / 6) % 1) + 1) % 1, s, maxc};
+    }
+
+    /** Hue 0-360, saturation and value 0-1, to RGB 0-255. */
+    static int[] hsvToRgb(double h, double s, double v) {
+        h = (((h % 360) + 360) % 360) / 360;
+        s = Math.max(0, Math.min(1, s));
+        v = Math.max(0, Math.min(1, v));
+        double r, g, b;
+        if (s == 0) {
+            r = g = b = v;
+        } else {
+            int i = (int) Math.floor(h * 6);
+            double f = h * 6 - i;
+            double p = v * (1 - s), q = v * (1 - s * f), t = v * (1 - s * (1 - f));
+            switch (i % 6) {
+                case 0: r = v; g = t; b = p; break;
+                case 1: r = q; g = v; b = p; break;
+                case 2: r = p; g = v; b = t; break;
+                case 3: r = p; g = q; b = v; break;
+                case 4: r = t; g = p; b = v; break;
+                default: r = v; g = p; b = q; break;
+            }
+        }
+        return new int[] {clamp(r * 255), clamp(g * 255), clamp(b * 255)};
+    }
+
+    static int[] boostSaturation(int[] rgb, double factor, double minValue) {
+        double[] hsv = hsv(rgb[0] / 255.0, rgb[1] / 255.0, rgb[2] / 255.0);
+        return hsvToRgb(hsv[0] * 360, Math.min(1, hsv[1] * factor), Math.max(minValue, hsv[2]));
+    }
+
+    /* ------------------------------------------------------------ colours */
+
+    static int[] extractAverage(int[] frame) {
+        double r = 0, g = 0, b = 0;
+        for (int i = 0; i < frame.length; i += 3) {
+            r += frame[i];
+            g += frame[i + 1];
+            b += frame[i + 2];
+        }
+        double n = frame.length / 3;
+        return new int[] {clamp(r / n), clamp(g / n), clamp(b / n)};
+    }
+
+    static int[] extractBoosted(int[] frame) {
+        return boostSaturation(extractAverage(frame), 1.8, 0.35);
+    }
+
+    /**
+     * The most visually prominent hue: pixels bucketed by hue, weighted by
+     * saturation squared times value, so a vivid patch beats a grey expanse.
+     */
+    static int[] extractDominant(int[] frame, int bins, double minSaturation, double minValue) {
+        int pixels = frame.length / 3;
+        double[] hues = new double[pixels], sats = new double[pixels], vals = new double[pixels], weights = new double[pixels];
+        int[] idx = new int[pixels];
+        double[] histogram = new double[bins];
+        int count = 0;
+        for (int i = 0; i < frame.length; i += 3) {
+            double[] hsv = hsv(frame[i] / 255.0, frame[i + 1] / 255.0, frame[i + 2] / 255.0);
+            if (hsv[1] < minSaturation || hsv[2] < minValue) continue;
+            int bin = Math.min((int) Math.floor(hsv[0] * bins), bins - 1);
+            double w = hsv[1] * hsv[1] * hsv[2];
+            hues[count] = hsv[0];
+            sats[count] = hsv[1];
+            vals[count] = hsv[2];
+            idx[count] = bin;
+            weights[count] = w;
+            count++;
+            histogram[bin] += w;
+        }
+        if (count == 0) return extractBoosted(frame);
+        int peak = 0;
+        double total = 0;
+        for (int b = 0; b < bins; b++) {
+            total += histogram[b];
+            if (histogram[b] > histogram[peak]) peak = b;
+        }
+        if (total <= 0 || histogram[peak] / Math.max(frame.length / 3.0, 1) < 1e-4) return extractBoosted(frame);
+        // Neighbouring bins too, so a hue on a bin edge is not split in two.
+        int before = (peak - 1 + bins) % bins, after = (peak + 1) % bins;
+        double sw = 0, sin = 0, cos = 0, sat = 0, val = 0;
+        for (int k = 0; k < count; k++) {
+            if (idx[k] != before && idx[k] != peak && idx[k] != after) continue;
+            double w = weights[k], angle = hues[k] * 2 * Math.PI;
+            sw += w;
+            sin += Math.sin(angle) * w;
+            cos += Math.cos(angle) * w;
+            sat += sats[k] * w;
+            val += vals[k] * w;
+        }
+        if (sw <= 0) return extractBoosted(frame);
+        // Hue is circular: averaged as angles, or reds either side of 0 make cyan.
+        double meanHue = (((Math.atan2(sin, cos) / (2 * Math.PI)) % 1) + 1) % 1;
+        return hsvToRgb(meanHue * 360, Math.min(1, (sat / sw) * 1.25), Math.max(0.45, val / sw));
+    }
+
+    /* -------------------------------------------------------- calibration */
+
+    // sRGB 0-255 to linear light 0-1, where colour mixing is simple addition.
+    private static final double[] LINEAR = new double[256];
+
+    static {
+        for (int i = 0; i < 256; i++) {
+            double v = i / 255.0;
+            LINEAR[i] = v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+        }
+    }
+
+    static int fromLinear(double v) {
+        v = Math.max(0, Math.min(1, v));
+        double s = v <= 0.0031308 ? v * 12.92 : 1.055 * Math.pow(v, 1 / 2.4) - 0.055;
+        return (int) Math.max(0, Math.min(255, Math.floor(s * 255 + 0.5)));
+    }
+
+    /** Undoes what the camera does to a screen's colours (measured by the app's page). */
+    static final class Calibration {
+        final double[] black;
+        final double[][] matrix;
+
+        Calibration(double[] black, double[][] matrix) {
+            this.black = black;
+            this.matrix = matrix;
+        }
+
+        int[] apply(int[] frame) {
+            if (matrix == null) return frame;
+            double[][] m = matrix;
+            int[] out = new int[frame.length];
+            for (int i = 0; i < frame.length; i += 3) {
+                double r = LINEAR[frame[i]] - black[0], g = LINEAR[frame[i + 1]] - black[1], b = LINEAR[frame[i + 2]] - black[2];
+                out[i] = fromLinear(m[0][0] * r + m[0][1] * g + m[0][2] * b);
+                out[i + 1] = fromLinear(m[1][0] * r + m[1][1] * g + m[1][2] * b);
+                out[i + 2] = fromLinear(m[2][0] * r + m[2][1] * g + m[2][2] * b);
+            }
+            return out;
+        }
+    }
+
+    /* --------------------------------------------------------------- bulb */
+
+    /** WiZ: the colour at full strength, and how dark it is as "dimming" (10-100). */
+    static String rgbParams(int r, int g, int b) {
+        r = clamp(r);
+        g = clamp(g);
+        b = clamp(b);
+        int peak = Math.max(r, Math.max(g, b));
+        if (peak > 0) {
+            r = round(r * 255.0 / peak);
+            g = round(g * 255.0 / peak);
+            b = round(b * 255.0 / peak);
+        } else {
+            r = g = b = 255;
+        }
+        return "{\"state\":true,\"r\":" + r + ",\"g\":" + g + ",\"b\":" + b
+                + ",\"dimming\":" + clamp(peak / 255.0 * 100, 10, 100) + "}";
+    }
+
+    static String whiteParams(double temp, double dimming) {
+        return "{\"state\":true,\"temp\":" + clamp(temp, 2200, 6500)
+                + ",\"dimming\":" + clamp(dimming, 10, 100) + "}";
+    }
+
+    /* --------------------------------------------------------------- sync */
+
+    interface Sender { void send(String params); }
+
+    interface Active { boolean now(); }
+
+    interface Clock { double seconds(); }
+
+    static final class Analysis {
+        final int[] colour;
+        final double level;
+
+        Analysis(int[] colour, double level) {
+            this.colour = colour;
+            this.level = level;
+        }
+    }
+
+    /** Turns thumbnails into bulb commands, at most one per minInterval seconds. */
+    static final class Sync {
+        private static final int OFF_COMMAND = 0, RGB = 1, WHITE = 2;
+
+        private final Sender sender;
+        private final Active active;
+        private final double minInterval;
+        private final Clock clock;
+        Calibration calibration = new Calibration(null, null);
+        boolean colourful, off;
+        /** A bulb without colour LEDs gets the nearest white instead. */
+        boolean whiteOnly;
+        private double pausedUntil;
+        private double[] smoothed;
+        private int[] lastSent;
+        private double lastTime = Double.NEGATIVE_INFINITY;
+
+        Sync(Sender sender, Active active, double minInterval, Clock clock) {
+            this.sender = sender;
+            this.active = active;
+            this.minInterval = minInterval;
+            this.clock = clock;
+        }
+
+        /** Forget what was sent, e.g. after changing bulb, so the next picture goes out. */
+        void reset() {
+            smoothed = null;
+            lastSent = null;
+            lastTime = Double.NEGATIVE_INFINITY;
+        }
+
+        /** Pause and darken the bulb so its light does not reach the screen. */
+        void startCalibration(double seconds) {
+            pausedUntil = clock.seconds() + seconds;
+            if (active.now()) sender.send(OFF);
+        }
+
+        void endCalibration() {
+            pausedUntil = 0;
+            reset();
+        }
+
+        /** Send nothing for a while (0 to carry on), e.g. while the bulb blinks. */
+        void hold(double seconds) {
+            pausedUntil = seconds > 0 ? clock.seconds() + seconds : 0;
+            lastSent = null;
+        }
+
+        Analysis analyse(int[] frame) {
+            int[] corrected = calibration.apply(frame);
+            int colourfulPixels = 0;
+            double peakTotal = 0;
+            for (int i = 0; i < corrected.length; i += 3) {
+                int r = corrected[i], g = corrected[i + 1], b = corrected[i + 2];
+                int peak = Math.max(r, Math.max(g, b));
+                double saturation = (peak - Math.min(r, Math.min(g, b))) / (double) Math.max(peak, 1);
+                if (saturation > 0.3 && peak > 40) colourfulPixels++;
+                peakTotal += peak;
+            }
+            double pixels = corrected.length / 3;
+            // A camera tints white and grey a little. Only look for a dominant
+            // hue when a real share of the picture is actually colourful.
+            colourful = colourfulPixels / pixels > (colourful ? WHITE_BELOW : COLOUR_ABOVE);
+            int[] colour = colourful ? extractDominant(corrected, 36, 0.3, 0.15) : extractAverage(corrected);
+            double level = peakTotal / pixels;
+            double scale = level / Math.max(Math.max(colour[0], Math.max(colour[1], colour[2])), 1);
+            return new Analysis(new int[] {clamp(colour[0] * scale), clamp(colour[1] * scale), clamp(colour[2] * scale)}, level);
+        }
+
+        /** One picture. Returns the colour shown, or null while paused. */
+        int[] handle(int[] frame) {
+            if (clock.seconds() < pausedUntil) return null;
+            Analysis analysis = analyse(frame);
+            int[] colour = analysis.colour;
+            double[] previous = smoothed;
+            // Jump straight to a real change; only smooth out camera flicker.
+            if (previous == null || distance(colour[0], colour[1], colour[2], previous[0], previous[1], previous[2]) > 8) {
+                smoothed = new double[] {colour[0], colour[1], colour[2]};
+            } else {
+                smoothed = new double[] {
+                    0.4 * colour[0] + 0.6 * previous[0],
+                    0.4 * colour[1] + 0.6 * previous[1],
+                    0.4 * colour[2] + 0.6 * previous[2],
+                };
+            }
+            int r = round(smoothed[0]), g = round(smoothed[1]), b = round(smoothed[2]);
+
+            off = analysis.level < (off ? ON_ABOVE : OFF_BELOW);
+            if (off) {
+                send(new int[] {OFF_COMMAND});
+                return new int[] {0, 0, 0};
+            }
+            if (colourful && !whiteOnly) {
+                send(new int[] {RGB, r, g, b});
+            } else {
+                int peak = Math.max(Math.max(r, g), Math.max(b, 1));
+                // Redder greys get a warmer white, bluer ones a cooler white.
+                int temp = clamp(6000 - ((double) (r - b) / peak) * 12000, 2700, 6500);
+                send(new int[] {WHITE, temp, clamp(peak / 255.0 * 100, 10, 100)});
+            }
+            return new int[] {r, g, b};
+        }
+
+        /** A colour worked out elsewhere (music mode), under the same limits. */
+        void show(int[] rgb) {
+            if (clock.seconds() < pausedUntil) return;
+            int r = clamp(rgb[0]), g = clamp(rgb[1]), b = clamp(rgb[2]);
+            if (!whiteOnly) {
+                send(new int[] {RGB, r, g, b});
+                return;
+            }
+            int peak = Math.max(Math.max(r, g), Math.max(b, 1));
+            int temp = clamp(6000 - ((double) (r - b) / peak) * 12000, 2700, 6500);
+            send(new int[] {WHITE, temp, clamp(peak / 255.0 * 100, 10, 100)});
+        }
+
+        private boolean differs(int[] command) {
+            int[] last = lastSent;
+            if (last == null || last[0] != command[0]) return true;
+            if (command[0] == RGB) {
+                return distance(command[1], command[2], command[3], last[1], last[2], last[3]) >= 1;
+            }
+            if (command[0] == WHITE) {
+                return Math.abs(command[1] - last[1]) >= 150 || Math.abs(command[2] - last[2]) >= 2;
+            }
+            return false;
+        }
+
+        private void send(int[] command) {
+            if (!active.now()) return;
+            double now = clock.seconds();
+            // Also resend now and then, because UDP packets can be lost.
+            boolean stale = now - lastTime > 2;
+            if (!stale && (!differs(command) || now - lastTime < minInterval)) return;
+            if (command[0] == OFF_COMMAND) sender.send(OFF);
+            else if (command[0] == WHITE) sender.send(whiteParams(command[1], command[2]));
+            else sender.send(rgbParams(command[1], command[2], command[3]));
+            lastSent = command;
+            lastTime = now;
+        }
+    }
+}

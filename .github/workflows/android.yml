@@ -30,6 +30,10 @@ jobs:
           path: ~/.android/debug.keystore
           key: light-camera-debug-keystore
 
+      # The Android colour rules must match the tested web version (lightcore.js).
+      - name: Test
+        run: gradle --no-daemon -p phone_app testDebugUnitTest
+
       - name: Build the APK
         run: gradle --no-daemon -p phone_app assembleDebug
 
