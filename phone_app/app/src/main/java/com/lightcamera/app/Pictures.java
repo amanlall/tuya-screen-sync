@@ -158,31 +158,4 @@ final class Pictures {
         }
         return false;
     }
-
-    /**
-     * A rough fingerprint of a thumbnail: the average colour of each part of a
-     * 4x4 grid. Two fingerprints far apart mean the scene changed.
-     */
-    static int[] fingerprint(int[] thumb, int w, int h) {
-        int[] sums = new int[48], counts = new int[16];
-        for (int y = 0; y < h; y++) {
-            for (int x = 0; x < w; x++) {
-                int cell = (y * 4 / h) * 4 + x * 4 / w, at = (y * w + x) * 3;
-                sums[cell * 3] += thumb[at];
-                sums[cell * 3 + 1] += thumb[at + 1];
-                sums[cell * 3 + 2] += thumb[at + 2];
-                counts[cell]++;
-            }
-        }
-        for (int k = 0; k < 48; k++) sums[k] /= Math.max(1, counts[k / 3]);
-        return sums;
-    }
-
-    /** The biggest difference between two fingerprints, 0-255. */
-    static int change(int[] a, int[] b) {
-        if (a == null || b == null) return 255;
-        int most = 0;
-        for (int k = 0; k < a.length; k++) most = Math.max(most, Math.abs(a[k] - b[k]));
-        return most;
-    }
 }

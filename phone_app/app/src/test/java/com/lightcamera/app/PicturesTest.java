@@ -99,16 +99,6 @@ public class PicturesTest {
     }
 
     @Test
-    public void noticesAChangedScene() {
-        int[] a = new int[64 * 36 * 3], b = a.clone();
-        int[] printA = Pictures.fingerprint(a, 64, 36);
-        assertEquals(0, Pictures.change(printA, Pictures.fingerprint(b, 64, 36)));
-        for (int i = 0; i < 16 * 9 * 3; i++) b[i] = 200;  // a bright patch at the top left
-        assertTrue(Pictures.change(printA, Pictures.fingerprint(b, 64, 36)) > 10);
-        assertEquals(255, Pictures.change(null, printA));
-    }
-
-    @Test
     public void convertsCameraColours() {
         assertEquals(0x808080, Pictures.yuvToRgb(128, 128, 128));
         assertEquals(0x000000, Pictures.yuvToRgb(0, 128, 128));

@@ -19,9 +19,12 @@ import android.util.Size;
 import java.util.Collections;
 
 /**
- * The back camera, kept as light as it can be: the smallest picture size at
- * or above 320x240 and a low frame rate. Pictures arrive upright through
- * Frames, on the given handler's thread, readable only during the call.
+ * The back camera, tuned for the least delay at the least cost: a small
+ * picture (the smallest at or above 320x240; the colour is worked out on a
+ * 64x36 thumbnail, so more pixels would add work, not accuracy), a steady 30
+ * pictures a second, and none of the camera's slow clean-up steps that hold
+ * pictures back. Pictures arrive upright through Frames, on the given
+ * handler's thread, readable only during the call.
  */
 final class CameraFeed {
     interface Frames {
@@ -39,10 +42,10 @@ final class CameraFeed {
     private ImageReader reader;
     private CaptureRequest.Builder request;
     private int rotation;
-    private Range<Integer> fast, slow;
+    private Range<Integer> rate;
     private Range<Integer> compensationRange;
     private Rational compensationStep;
-    private boolean slowNow, locked, canLock, closed;
+    private boolean locked, canLock, closed;
     private int compensation;
     private String description = "";
 
@@ -52,7 +55,7 @@ final class CameraFeed {
         this.frames = frames;
     }
 
-    /** Picture size and frame rates in use, e.g. "320x240, 15 pictures a second". */
+    /** Picture size and frame rate in use, e.g. "320x240, 30 pictures a second". */
     String description() {
         return description;
     }
@@ -73,18 +76,21 @@ final class CameraFeed {
         rotation = sensor == null ? 90 : sensor;
 
         Size size = smallest(about.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP));
-        pickFrameRates(about.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES));
+        rate = pickFrameRate(about.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES));
         compensationRange = about.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_RANGE);
         compensationStep = about.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_STEP);
         Boolean aeLock = about.get(CameraCharacteristics.CONTROL_AE_LOCK_AVAILABLE);
         canLock = aeLock == null || aeLock;
         description = size.getWidth() + "x" + size.getHeight()
-                + (fast == null ? "" : ", camera at " + fast.getUpper() + " pictures a second");
+                + (rate == null ? "" : ", " + rate.getUpper() + " pictures a second");
 
         reader = ImageReader.newInstance(size.getWidth(), size.getHeight(), ImageFormat.YUV_420_888, 2);
         reader.setOnImageAvailableListener(this::arrived, handler);
 
         final int[] afModes = about.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES);
+        final int[] noiseModes = about.get(CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES);
+        final int[] edgeModes = about.get(CameraCharacteristics.EDGE_AVAILABLE_EDGE_MODES);
+        final int[] stabilisation = about.get(CameraCharacteristics.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES);
         manager.openCamera(id, new CameraDevice.StateCallback() {
             @Override
             public void onOpened(CameraDevice camera) {
@@ -99,6 +105,21 @@ final class CameraFeed {
                     request.set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO);
                     if (contains(afModes, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO)) {
                         request.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO);
+                    }
+                    // Slow, high-quality noise cleaning can blend several pictures
+                    // together, which shows a change late. The fast kind is plenty
+                    // once 64x36 pixels are averaged.
+                    if (contains(noiseModes, CaptureRequest.NOISE_REDUCTION_MODE_FAST)) {
+                        request.set(CaptureRequest.NOISE_REDUCTION_MODE, CaptureRequest.NOISE_REDUCTION_MODE_FAST);
+                    }
+                    // Sharpening only adds work: the picture is averaged anyway.
+                    if (contains(edgeModes, CaptureRequest.EDGE_MODE_OFF)) {
+                        request.set(CaptureRequest.EDGE_MODE, CaptureRequest.EDGE_MODE_OFF);
+                    }
+                    // Stabilisation holds pictures back to smooth shake; the phone is propped up.
+                    if (contains(stabilisation, CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF)) {
+                        request.set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
+                                CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF);
                     }
                     camera.createCaptureSession(Collections.singletonList(reader.getSurface()),
                             new CameraCaptureSession.StateCallback() {
@@ -154,13 +175,6 @@ final class CameraFeed {
         reader = null;
     }
 
-    /** Fewer pictures a second while the scene is still. Ignored while exposure is locked. */
-    void setSlow(boolean slow) {
-        if (slow == slowNow) return;
-        slowNow = slow;
-        if (!locked) repeat();
-    }
-
     /** Freeze (or free) exposure and white balance, so a dark scene stays dark. */
     boolean setLocked(boolean lock) {
         locked = lock && canLock;
@@ -189,7 +203,6 @@ final class CameraFeed {
 
     private void repeat() {
         if (session == null || request == null) return;
-        Range<Integer> rate = slowNow && !locked && slow != null ? slow : fast;
         if (rate != null) request.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, rate);
         request.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, compensation);
         request.set(CaptureRequest.CONTROL_AE_LOCK, locked);
@@ -237,23 +250,25 @@ final class CameraFeed {
     }
 
     /**
-     * Normal: the slowest steady rate of at least 15 a second. Slow: the
-     * slowest the camera offers. Both well below the usual 30.
+     * A steady 30 a second if the camera offers it (30-30), else the steadiest
+     * range up to 30. A steady rate also keeps each exposure short, so a dark
+     * scene is not held for longer. Faster than 30 only costs battery.
      */
-    private void pickFrameRates(Range<Integer>[] ranges) {
-        fast = slow = null;
-        if (ranges == null) return;
+    static Range<Integer> pickFrameRate(Range<Integer>[] ranges) {
+        Range<Integer> best = null;
+        if (ranges == null) return null;
         for (Range<Integer> r : ranges) {
-            if (r.getUpper() >= 15 && (fast == null || r.getUpper() < fast.getUpper()
-                    || (r.getUpper().equals(fast.getUpper()) && r.getLower() > fast.getLower()))) {
-                fast = r;
-            }
-            if (slow == null || r.getUpper() < slow.getUpper()
-                    || (r.getUpper().equals(slow.getUpper()) && r.getLower() < slow.getLower())) {
-                slow = r;
+            if (r.getUpper() > 30) continue;
+            if (best == null || r.getUpper() > best.getUpper()
+                    || (r.getUpper().equals(best.getUpper()) && r.getLower() > best.getLower())) {
+                best = r;
             }
         }
-        if (fast == null) fast = slow;
+        if (best != null) return best;
+        for (Range<Integer> r : ranges) {
+            if (best == null || r.getUpper() < best.getUpper()) best = r;
+        }
+        return best;
     }
 
     private static boolean contains(int[] values, int wanted) {

@@ -87,7 +87,6 @@
       <button id="calibrate" disabled>Calibrate</button>
       <button id="reset" class="plain">Reset calibration</button>
     </p>
-    <label><input type="checkbox" id="saver"> Battery saver: look 4 times a second instead of 10 (a little more delay)</label>
     <p>1. Prop the phone up so it stays still, facing the screen.<br>
     2. Drag on the picture to draw a box just inside the screen.<br>
     3. For accurate colours, open <code id="screen-address">(connect to Wi-Fi)</code>
@@ -96,13 +95,17 @@
     <div class="card">
       <b>Camera: films a TV or monitor.</b><span class="load medium">medium battery</span>
       <ul>
-        <li>The heaviest mode, so it is trimmed down: the camera takes small 320x240 pictures
-          at about 15 a second (not the usual 30), and the app looks at up to 10 a second.</li>
-        <li>After 5 seconds of a still picture (a paused film, a menu) it drops to about
-          2 a second and slows the camera too, until something moves.</li>
+        <li>Full speed, always: the app looks at every picture, 30 a second, so the bulb
+          reacts within about a tenth of a second.</li>
+        <li>Light anyway: the camera takes small 320x240 pictures and only the part inside
+          your box is read. The colour is worked out on a 64x36 summary, so a bigger picture
+          would cost battery without making the colour more accurate.</li>
+        <li>A scene cut or a black screen reaches the bulb at once. Small changes go out
+          twice a second, so the bulb does not flicker with camera noise.</li>
         <li>The preview above only runs while this app is open. With the phone locked,
           nothing is drawn at all.</li>
-        <li>For a long film, plug in the charger. If the phone gets hot, the app slows down by itself.</li>
+        <li>For a long film, plug in the charger. Only if Android reports the phone
+          overheating does the app slow down, to protect the phone.</li>
       </ul>
     </div>
   </div>
@@ -115,7 +118,8 @@
         <li>For videos, games or music videos you watch on this phone. Start, then switch to
           YouTube, a game or your gallery. The bulb follows what is on screen.</li>
         <li>Android shares a tiny copy of the screen (192 pixels tall), and only when it changes,
-          so a still picture costs almost nothing. Black bars around a video are ignored.</li>
+          so a still picture costs almost nothing. Up to 30 changes a second are looked at.
+          Black bars around a video are ignored.</li>
         <li>Android asks for permission every time you start it. That is normal.</li>
         <li>Apps that protect their films (Netflix, Prime Video, Disney+ and others) share only black,
           so the bulb goes dark. YouTube, games and your own videos work.</li>
@@ -162,7 +166,7 @@
     <p>While a mode runs, Android shows a "Following..." notification with a Stop button. That is what keeps it going
       in the background and with the phone locked. Stop gives the bulb back as it was.</p>
     <p id="background-state"></p>
-    <button id="allow-background">Allow running in background</button>
+    <button id="allow-background">Battery settings</button>
     <button id="open-settings" class="plain">App settings</button>
     <p id="maker-tip" hidden>On Realme, OPPO and OnePlus phones, also open <b>App settings &gt; Battery usage</b>
       and turn on <b>Allow background activity</b>. Then in the recent apps view, pull down on Light Camera
@@ -177,13 +181,19 @@
       <li><b>Watching on this phone?</b> Use Phone screen, not Camera: no camera at all.</li>
       <li><b>Party or music on a speaker?</b> Music uses only the microphone's loudness.</li>
       <li><b>Just want a mood light?</b> Colour sets it once; nothing keeps running.</li>
-      <li><b>Filming a TV?</b> Camera, then lock the phone: the screen is the biggest battery cost, more than the camera.
-        Turn on battery saver if a little more delay is fine.</li>
+      <li><b>Filming a TV?</b> Camera, then lock the phone: the screen is the biggest battery cost, more than the camera.</li>
       <li>Calibrate once, and the app remembers it. Stop when you are done: it is the only way the camera turns off.</li>
     </ul>
   </details>
+  <details class="card">
+    <summary>Privacy</summary>
+    <p>Light Camera has no account, no ads and no servers. The camera, screen copy and microphone are read
+      only on this phone, only while a mode runs, to work out a colour. Nothing is recorded or saved,
+      and nothing leaves the phone except colour commands to the bulb on your own Wi-Fi.</p>
+  </details>
 </section>
 <p id="status"></p>
+<p id="version"></p>
 
 <script src="lightcore.js"></script>
 <script>
@@ -235,11 +245,10 @@ let mode = localStorage.getItem("mode") || "camera";
 let svc = { running: false };  // the background sync, as it last reported
 try { calibration = Calibration.fromJSON(JSON.parse(localStorage.getItem("calibration"))); } catch (e) {}
 try { area = JSON.parse(localStorage.getItem("area")) || area; } catch (e) {}
-$("saver").checked = localStorage.getItem("saver") === "1";
 
 // Everything the background sync needs, sent whenever any of it changes.
 function configure(giveBack = true) {
-  const s = { box: area, saver: $("saver").checked };
+  const s = { box: area };
   if (chosen) Object.assign(s, { ip: chosen.ip, name: chosen.name, whiteOnly: chosen.kind === "white only" });
   if (chosen && original && giveBack) s.restore = pilotParams(original);
   if (calibration.matrix) s.calibration = calibration.toJSON();
@@ -443,8 +452,7 @@ window.onService = (st) => {
     const bits = [NAMES[svc.mode] || svc.mode];
     if (svc.mode === "music") bits.push(svc.beats + " beats heard");
     else bits.push("looking " + svc.rate + " times a second");
-    if (svc.still) bits.push("still picture: saving power");
-    if (svc.hot) bits.push("phone is hot: slowed down");
+    if (svc.hot) bits.push("phone overheating: slowed down to protect it");
     if (svc.colour) bits.push("bulb " + (svc.off ? "dark" : svc.colour));
     if (svc.camera) bits.push("camera " + svc.camera);
     live.textContent = bits.join(" · ");
@@ -609,7 +617,9 @@ function showBackground() {
   try { info = JSON.parse(Native.background()); } catch (e) {}
   $("background-state").textContent = info.free
     ? "Battery optimisation: off for this app. Good."
-    : "Battery optimisation is on for this app, so Android may pause it when the phone is locked.";
+    : "Battery optimisation is on for this app. The notification usually keeps it going anyway. "
+      + "If it stops when the phone locks, tap Battery settings, show all apps, and set Light Camera to "
+      + "\u201cDon't optimise\u201d (or \u201cUnrestricted\u201d).";
   $("allow-background").hidden = !!info.free;
   const colorOs = /realme|oppo|oneplus/i.test(info.maker || "");
   $("maker-tip").hidden = !colorOs;
@@ -637,10 +647,8 @@ if (!window.Native) {
     configure();
     say("Calibration cleared.");
   };
-  $("saver").onchange = () => {
-    localStorage.setItem("saver", $("saver").checked ? "1" : "0");
-    configure();
-  };
+  localStorage.removeItem("saver");
+  try { $("version").textContent = "Light Camera " + Native.version(); } catch (e) {}
   $("allow-background").onclick = () => Native.allowBackground();
   $("open-settings").onclick = () => Native.openSettings();
   document.addEventListener("visibilitychange", () => { if (!document.hidden) showBackground(); });

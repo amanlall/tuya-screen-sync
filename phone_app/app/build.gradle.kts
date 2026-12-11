@@ -2,16 +2,40 @@ plugins {
     id("com.android.application")
 }
 
+// The release key lives outside the repository. CI decodes it from GitHub
+// Secrets; without it (a local build), the release build uses the debug key.
+val keyFile: String? = System.getenv("LC_KEYSTORE_FILE")?.takeIf { it.isNotBlank() }
+
 android {
     namespace = "com.lightcamera.app"
-    compileSdk = 35
+    // Google Play requires Android 16 (API 36) for new apps and updates.
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "com.lightcamera.app"
         minSdk = 24
-        targetSdk = 35
-        versionCode = 2
-        versionName = "1.1"
+        targetSdk = 36
+        versionCode = 3
+        versionName = "1.2"
+    }
+
+    signingConfigs {
+        if (keyFile != null) {
+            create("release") {
+                storeFile = file(keyFile)
+                storeType = "pkcs12"
+                storePassword = System.getenv("LC_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("LC_KEY_ALIAS")
+                keyPassword = System.getenv("LC_KEYSTORE_PASSWORD")
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            isMinifyEnabled = false
+            signingConfig = signingConfigs.getByName(if (keyFile != null) "release" else "debug")
+        }
     }
 
     compileOptions {
@@ -21,7 +45,7 @@ android {
 }
 
 dependencies {
-    implementation("androidx.webkit:webkit:1.12.1")
+    implementation("androidx.webkit:webkit:1.18.0")
     testImplementation("junit:junit:4.13.2")
     // The real org.json: Android's own is only a stub in unit tests.
     testImplementation("org.json:json:20240303")

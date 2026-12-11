@@ -16,6 +16,8 @@ final class Core {
     static final int OFF_BELOW = 10, ON_ABOVE = 16;
     // Share of colourful pixels needed to leave white mode, and to return to it.
     static final double COLOUR_ABOVE = 0.06, WHITE_BELOW = 0.04;
+    /** A colour change this big (0-441) skips the twice-a-second limit. */
+    static final double BIG_JUMP = 60;
     // All LEDs at zero: goes dark at once, unlike switching off, which fades.
     static final String OFF = "{\"state\":true,\"r\":0,\"g\":0,\"b\":0,\"c\":0,\"w\":0}";
 
@@ -249,7 +251,7 @@ final class Core {
 
         private final Sender sender;
         private final Active active;
-        private final double minInterval;
+        private final double minInterval, quickInterval;
         private final Clock clock;
         Calibration calibration = new Calibration(null, null);
         boolean colourful, off;
@@ -261,9 +263,19 @@ final class Core {
         private double lastTime = Double.NEGATIVE_INFINITY;
 
         Sync(Sender sender, Active active, double minInterval, Clock clock) {
+            this(sender, active, minInterval, minInterval, clock);
+        }
+
+        /**
+         * Small changes go out at most every minInterval seconds; a big one
+         * (a scene cut, going dark, colour to white) after only quickInterval,
+         * so the bulb is not half a second behind a cut.
+         */
+        Sync(Sender sender, Active active, double minInterval, double quickInterval, Clock clock) {
             this.sender = sender;
             this.active = active;
             this.minInterval = minInterval;
+            this.quickInterval = Math.min(quickInterval, minInterval);
             this.clock = clock;
         }
 
@@ -332,16 +344,16 @@ final class Core {
 
             off = analysis.level < (off ? ON_ABOVE : OFF_BELOW);
             if (off) {
-                send(new int[] {OFF_COMMAND});
+                send(new int[] {OFF_COMMAND}, true);
                 return new int[] {0, 0, 0};
             }
             if (colourful && !whiteOnly) {
-                send(new int[] {RGB, r, g, b});
+                send(new int[] {RGB, r, g, b}, true);
             } else {
                 int peak = Math.max(Math.max(r, g), Math.max(b, 1));
                 // Redder greys get a warmer white, bluer ones a cooler white.
                 int temp = clamp(6000 - ((double) (r - b) / peak) * 12000, 2700, 6500);
-                send(new int[] {WHITE, temp, clamp(peak / 255.0 * 100, 10, 100)});
+                send(new int[] {WHITE, temp, clamp(peak / 255.0 * 100, 10, 100)}, true);
             }
             return new int[] {r, g, b};
         }
@@ -350,13 +362,14 @@ final class Core {
         void show(int[] rgb) {
             if (clock.seconds() < pausedUntil) return;
             int r = clamp(rgb[0]), g = clamp(rgb[1]), b = clamp(rgb[2]);
+            // Never the quick way: music would flash on every drum hit.
             if (!whiteOnly) {
-                send(new int[] {RGB, r, g, b});
+                send(new int[] {RGB, r, g, b}, false);
                 return;
             }
             int peak = Math.max(Math.max(r, g), Math.max(b, 1));
             int temp = clamp(6000 - ((double) (r - b) / peak) * 12000, 2700, 6500);
-            send(new int[] {WHITE, temp, clamp(peak / 255.0 * 100, 10, 100)});
+            send(new int[] {WHITE, temp, clamp(peak / 255.0 * 100, 10, 100)}, false);
         }
 
         private boolean differs(int[] command) {
@@ -371,12 +384,29 @@ final class Core {
             return false;
         }
 
-        private void send(int[] command) {
+        /** A change anyone would notice at once: on/off, colour/white, or a big jump. */
+        private boolean big(int[] command) {
+            int[] last = lastSent;
+            if (last == null || last[0] != command[0]) return true;
+            if (command[0] == RGB) {
+                return distance(command[1], command[2], command[3], last[1], last[2], last[3]) >= BIG_JUMP;
+            }
+            if (command[0] == WHITE) {
+                return Math.abs(command[1] - last[1]) >= 1000 || Math.abs(command[2] - last[2]) >= 20;
+            }
+            return false;
+        }
+
+        private void send(int[] command, boolean quickAllowed) {
             if (!active.now()) return;
             double now = clock.seconds();
             // Also resend now and then, because UDP packets can be lost.
             boolean stale = now - lastTime > 2;
-            if (!stale && (!differs(command) || now - lastTime < minInterval)) return;
+            if (!stale) {
+                if (!differs(command)) return;
+                double gap = quickAllowed && big(command) ? quickInterval : minInterval;
+                if (now - lastTime < gap) return;
+            }
             if (command[0] == OFF_COMMAND) sender.send(OFF);
             else if (command[0] == WHITE) sender.send(whiteParams(command[1], command[2]));
             else sender.send(rgbParams(command[1], command[2], command[3]));

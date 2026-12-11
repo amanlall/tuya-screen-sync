@@ -3,7 +3,9 @@ package com.lightcamera.app;
 import android.Manifest;
 import android.app.Activity;
 import android.content.Intent;
+import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
+import android.graphics.Color;
 import android.media.projection.MediaProjectionManager;
 import android.net.Uri;
 import android.net.wifi.WifiManager;
@@ -11,6 +13,9 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.PowerManager;
 import android.provider.Settings;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.WindowInsets;
 import android.view.WindowManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.PermissionRequest;
@@ -20,6 +25,7 @@ import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.widget.FrameLayout;
 
 import androidx.webkit.WebViewAssetLoader;
 
@@ -67,6 +73,9 @@ public class MainActivity extends Activity {
         WebSettings settings = web.getSettings();
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
+        // The page comes only from the app's own files, through the asset loader.
+        settings.setAllowFileAccess(false);
+        settings.setAllowContentAccess(false);
         web.setWebViewClient(new WebViewClient() {
             @Override
             public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
@@ -81,8 +90,43 @@ public class MainActivity extends Activity {
             }
         });
         web.addJavascriptInterface(new Bridge(), "Native");
-        setContentView(web);
+        setContentView(edgeToEdge(web));
         web.loadUrl(START);
+    }
+
+    /**
+     * Android 15 and later draw every app under the status and navigation
+     * bars. Draw that way on every version, and keep the page clear of the
+     * bars, the camera cut-out and the keyboard.
+     */
+    private View edgeToEdge(WebView page) {
+        FrameLayout root = new FrameLayout(this);
+        root.setBackgroundColor(0xff111111);  // the page's own background
+        page.setBackgroundColor(0xff111111);
+        root.addView(page, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
+        if (Build.VERSION.SDK_INT >= 30) {
+            getWindow().setDecorFitsSystemWindows(false);
+        } else {
+            root.setSystemUiVisibility(View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                    | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
+        }
+        if (Build.VERSION.SDK_INT < 35) {
+            getWindow().setStatusBarColor(Color.TRANSPARENT);
+            getWindow().setNavigationBarColor(Color.TRANSPARENT);
+        }
+        root.setOnApplyWindowInsetsListener((view, insets) -> {
+            if (Build.VERSION.SDK_INT >= 30) {
+                android.graphics.Insets bars = insets.getInsets(WindowInsets.Type.systemBars()
+                        | WindowInsets.Type.displayCutout() | WindowInsets.Type.ime());
+                view.setPadding(bars.left, bars.top, bars.right, bars.bottom);
+            } else {
+                view.setPadding(insets.getSystemWindowInsetLeft(), insets.getSystemWindowInsetTop(),
+                        insets.getSystemWindowInsetRight(), insets.getSystemWindowInsetBottom());
+            }
+            return insets;
+        });
+        return root;
     }
 
     @Override
@@ -339,18 +383,33 @@ public class MainActivity extends Activity {
             }
         }
 
-        /** Android's own "let this app run in the background?" question. */
+        /**
+         * Android's battery optimisation list, where the user can exempt this
+         * app. (Asking directly needs a permission Google Play reserves for
+         * other kinds of apps; the foreground service is what keeps the sync
+         * going, this only helps on strict phones.)
+         */
         @JavascriptInterface
         public void allowBackground() {
             runOnUiThread(() -> {
                 if (Build.VERSION.SDK_INT < 23) return;
                 try {
-                    startActivity(new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
-                            Uri.parse("package:" + getPackageName())));
+                    startActivity(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));
                 } catch (RuntimeException e) {
                     openAppSettings();
                 }
             });
+        }
+
+        /** The app's version, e.g. "1.2", shown at the bottom of the page. */
+        @JavascriptInterface
+        public String version() {
+            try {
+                PackageInfo info = getPackageManager().getPackageInfo(getPackageName(), 0);
+                return info.versionName == null ? "" : info.versionName;
+            } catch (PackageManager.NameNotFoundException e) {
+                return "";
+            }
         }
 
         /** This app's page in Android Settings (battery, permissions). */

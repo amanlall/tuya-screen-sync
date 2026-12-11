@@ -7,15 +7,20 @@ no account: the app finds the bulb and talks to it directly.
 
 | Mode | Follows | Battery | Notes |
 |---|---|---|---|
-| Camera | a TV or monitor the phone films | medium | 320x240 pictures at about 15 a second, looked at up to 10 a second (4 with battery saver); about 2 a second after 5 still seconds |
-| Phone screen | this phone's own screen | low | No camera. A 192-pixel copy of the screen, only when it changes. Protected apps (Netflix and others) share black |
+| Camera | a TV or monitor the phone films | medium | 320x240 pictures, every one looked at (30 a second); only the box is read |
+| Phone screen | this phone's own screen | low | No camera. A 192-pixel copy of the screen, only when it changes, up to 30 a second. Protected apps (Netflix and others) share black |
 | Music | the sound in the room | low | Loudness and beats only; nothing is recorded |
 | Colour | a colour or white you pick | none | Set once; nothing keeps running |
 
 Camera, Phone screen and Music run in a background service with a
 notification, so they keep going with the phone locked. Stop (in the app or
-the notification) puts the bulb back as it was. If the phone gets hot, the
-app slows down by itself.
+the notification) puts the bulb back as it was.
+
+Speed: a scene cut or a black screen reaches the bulb about a tenth of a
+second after the camera sees it; small changes go out twice a second so
+camera noise does not make the bulb flicker. Music always stays at twice a
+second. Only if Android reports the phone overheating does the app slow to
+4 pictures a second.
 
 ## Use
 
@@ -29,10 +34,26 @@ app slows down by itself.
 On Realme, OPPO and OnePlus phones also allow background activity
 (App settings > Battery usage), or the phone may stop the app when locked.
 
+## Install
+
+Download `LightCamera-1.2.apk`, open it, and allow installs from that app if
+asked. Every build from 1.2 on is signed with the same release key, so a new
+version installs over the old one and keeps your bulb and calibration.
+
+Versions 1.0 and 1.1 were signed with a throwaway key: uninstall them once
+before installing 1.2, or Android says "App not installed".
+
 ## Build and test
 
-GitHub builds the APK on every push that changes `phone_app/`
-(Actions > Android app > light-camera-apk), after running the unit tests.
+GitHub builds a signed APK and a Play Store bundle (`.aab`) on every push
+that changes `phone_app/` (Actions > Android app > light-camera-1.2), after
+running the unit tests. The release key is not in this repository; CI reads
+it from three repository secrets: `LC_KEYSTORE_BASE64` (the PKCS12 file,
+base64), `LC_KEYSTORE_PASSWORD` and `LC_KEY_ALIAS`. Keep a backup of the key:
+without it, no update can ever install over this app again.
+
+Publishing on Google Play: see [PLAY_STORE.md](PLAY_STORE.md). Privacy
+policy: [PRIVACY.md](PRIVACY.md).
 `Core.java` is checked against `assets/lightcore.js`; after changing
 `lightcore.js`, run `node phone_app/tools/make_core_fixture.js` to record
 its behaviour again.

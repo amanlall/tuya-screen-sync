@@ -42,11 +42,13 @@ public class SyncService extends Service {
 
     private static final String CHANNEL = "sync";
     private static final int NOTIFICATION = 1;
-    // Seconds between pictures looked at: normally, with battery saver on,
-    // and once nothing has changed for STILL_AFTER seconds.
-    private static final double PACE = 0.1, SAVER_PACE = 0.25, STILL_PACE = 0.4, STILL_AFTER = 5;
-    // How much a 4x4-grid fingerprint must change (0-255) to count as a new scene.
-    private static final int CHANGED = 10;
+    // Seconds between pictures looked at. Every camera picture (30 a second),
+    // and up to 30 a second of a 60 or 120 Hz screen. Only when Android says
+    // the phone is overheating does it drop to 4 a second, to protect it.
+    private static final double PACE = 1 / 32.0, HOT_PACE = 0.25;
+    // Bulb changes: at most twice a second for small drifts, but a big change
+    // (a scene cut, black) goes out after only a tenth of a second.
+    private static final double BULB_INTERVAL = 0.5, BULB_QUICK = 0.1;
 
     /** The app's page, while it is on screen. */
     interface Listener {
@@ -63,7 +65,7 @@ public class SyncService extends Service {
     /** What the page chose: the bulb, the box on the camera picture, the calibration. */
     static final class Settings {
         final String ip, name, restore;
-        final boolean whiteOnly, saver;
+        final boolean whiteOnly;
         final double[] box;
         final Core.Calibration calibration;
         final JSONObject json;
@@ -75,7 +77,6 @@ public class SyncService extends Service {
             JSONObject was = j.optJSONObject("restore");
             restore = was == null ? null : was.toString();
             whiteOnly = j.optBoolean("whiteOnly");
-            saver = j.optBoolean("saver");
             JSONObject b = j.optJSONObject("box");
             double x = 0.2, y = 0.2, w = 0.6, h = 0.6;
             if (b != null) {
@@ -232,7 +233,7 @@ public class SyncService extends Service {
     private HandlerThread thread;
     private Handler handler;
     private final Core.Sync sync = new Core.Sync(this::sendToBulb, () -> settings.ip != null,
-            0.5, () -> SystemClock.elapsedRealtime() / 1000.0);
+            BULB_INTERVAL, BULB_QUICK, () -> SystemClock.elapsedRealtime() / 1000.0);
     private Settings applied;
 
     private String mode;
@@ -243,20 +244,20 @@ public class SyncService extends Service {
     private final Music music = new Music();
 
     private PowerManager.WakeLock wake;
-    private WifiManager.WifiLock wifi;
+    private WifiManager.WifiLock wifi, quickWifi;
 
     private volatile int[] lastThumb;
-    private int[] reference;
-    private double changedAt, lastLooked = -1, lastPreview, statusFrom;
+    private double lastLooked = -1, lastPreview, statusFrom;
     private int looked;
-    private boolean still, hot;
+    private boolean hot;
     private int[] shown;
     private String rate = "";
 
     @Override
     public void onCreate() {
         super.onCreate();
-        thread = new HandlerThread("light-camera");
+        // Ahead of ordinary background work, so a new picture is handled at once.
+        thread = new HandlerThread("light-camera", android.os.Process.THREAD_PRIORITY_DISPLAY);
         thread.start();
         handler = new Handler(thread.getLooper());
 
@@ -264,10 +265,16 @@ public class SyncService extends Service {
         // Keeps the processor awake with the screen off. Light: the screen stays off.
         wake = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "LightCamera:sync");
         wake.setReferenceCounted(false);
-        // Without this, Wi-Fi naps with the screen off and colours arrive late.
+        // Without these, Wi-Fi naps between packets and colours arrive late.
+        // Low latency (Android 10+) works while the screen is on; high
+        // performance covers older phones and the locked screen where offered.
         WifiManager wm = (WifiManager) getApplicationContext().getSystemService(WIFI_SERVICE);
         wifi = wm.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "LightCamera:sync");
         wifi.setReferenceCounted(false);
+        if (Build.VERSION.SDK_INT >= 29) {
+            quickWifi = wm.createWifiLock(WifiManager.WIFI_MODE_FULL_LOW_LATENCY, "LightCamera:quick");
+            quickWifi.setReferenceCounted(false);
+        }
 
         if (Build.VERSION.SDK_INT >= 26) {
             NotificationChannel channel = new NotificationChannel(CHANNEL, "Light sync",
@@ -300,6 +307,7 @@ public class SyncService extends Service {
         lastProblem = "";
         wake.acquire();
         wifi.acquire();
+        if (quickWifi != null) quickWifi.acquire();
 
         MediaProjection projection = null;
         if (MODE_SCREEN.equals(wanted)) {
@@ -362,11 +370,8 @@ public class SyncService extends Service {
     private void begin(String wanted, MediaProjection projection) {
         endFeeds();
         mode = wanted;
-        still = false;
-        reference = null;
         lastThumb = null;
         shown = null;
-        changedAt = now();
         statusFrom = now();
         looked = 0;
         synchronized (sync) {
@@ -409,15 +414,11 @@ public class SyncService extends Service {
             lastPreview = now;
             preview(picture);
         }
-        if (now - lastLooked < pace()) return;
+        if (now - lastLooked < (hot ? HOT_PACE : PACE)) return;
         lastLooked = now;
+        // Only the box is read (camera), or the video inside any black bars (screen).
         double[] area = isCamera ? settings.box : Pictures.content(picture, 24);
         handle(Pictures.shrink(picture, area, Pictures.WIDTH, Pictures.HEIGHT), now);
-    }
-
-    private double pace() {
-        if (still || hot) return STILL_PACE;
-        return settings.saver ? SAVER_PACE : PACE;
     }
 
     private void handle(int[] thumb, double now) {
@@ -430,24 +431,10 @@ public class SyncService extends Service {
                 applied = s;
             }
             lastThumb = thumb;
-            int[] print = Pictures.fingerprint(thumb, Pictures.WIDTH, Pictures.HEIGHT);
-            if (Pictures.change(print, reference) > CHANGED) {
-                reference = print;
-                changedAt = now;
-            }
-            boolean nowStill = now - changedAt > STILL_AFTER;
-            if (nowStill != still) {
-                still = nowStill;
-                updateCameraPace();
-            }
             int[] colour = sync.handle(thumb);
             if (colour != null) shown = colour;
         }
         looked++;
-    }
-
-    private void updateCameraPace() {
-        if (camera != null) camera.setSlow(still || hot || settings.saver);
     }
 
     private void preview(Pictures.Source picture) {
@@ -533,16 +520,10 @@ public class SyncService extends Service {
             looked = 0;
             statusFrom = now;
 
-            boolean nowHot = false;
             if (Build.VERSION.SDK_INT >= 29) {
                 PowerManager power = (PowerManager) getSystemService(POWER_SERVICE);
-                nowHot = power.getCurrentThermalStatus() >= PowerManager.THERMAL_STATUS_SEVERE;
+                hot = power.getCurrentThermalStatus() >= PowerManager.THERMAL_STATUS_SEVERE;
             }
-            if (nowHot != hot) {
-                hot = nowHot;
-                updateCameraPace();
-            }
-            if (camera != null) updateCameraPace();
             // A still screen sends no pictures; look at the last one again so
             // a lost UDP packet is still made up for.
             if (screen != null && lastThumb != null && now - lastLooked > 1.5) handle(lastThumb, now);
@@ -559,7 +540,6 @@ public class SyncService extends Service {
             j.put("running", mode != null);
             j.put("mode", mode == null ? "" : mode);
             j.put("rate", rate);
-            j.put("still", still);
             j.put("hot", hot);
             j.put("problem", lastProblem);
             j.put("colour", shown == null ? "" : Core.hex(shown));
@@ -606,8 +586,7 @@ public class SyncService extends Service {
                 // Waits for the bulb to confirm, up to about a second and a half.
                 Wiz.request(s.ip, "{\"method\":\"setPilot\",\"params\":" + s.restore + "}", 500, 3);
             }
-            if (wake.isHeld()) wake.release();
-            if (wifi.isHeld()) wifi.release();
+            releaseLocks();
             running = null;
             Listener l = listener;
             if (l != null) l.status(idleStatus());
@@ -629,10 +608,15 @@ public class SyncService extends Service {
     public void onDestroy() {
         handler.post(this::endFeeds);
         thread.quitSafely();
-        if (wake.isHeld()) wake.release();
-        if (wifi.isHeld()) wifi.release();
+        releaseLocks();
         if (running == this) running = null;
         super.onDestroy();
+    }
+
+    private void releaseLocks() {
+        if (wake.isHeld()) wake.release();
+        if (wifi.isHeld()) wifi.release();
+        if (quickWifi != null && quickWifi.isHeld()) quickWifi.release();
     }
 
     @Override
