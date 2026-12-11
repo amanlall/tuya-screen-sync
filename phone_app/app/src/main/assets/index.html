@@ -262,6 +262,36 @@
   @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after { animation: none !important; transition: none !important; }
   }
+  /* Colour matching */
+  .tune { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--line); }
+  .tune-line { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+  .tune-title { font-weight: 650; }
+  .tune-line .caption { min-height: 0; margin: 4px 0 0; }
+  #tune-toggle { min-width: 56px; }
+  #tune-toggle.on { background: var(--gradient); color: #fff; }
+  .sheet { position: fixed; inset: 0; z-index: 25; overflow-y: auto; background: var(--bg); animation: fade .2s; }
+  .sheet-card { max-width: 560px; margin: 0 auto; padding: 24px 20px 40px; animation: rise .3s var(--ease); }
+  .sheet-top { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; }
+  .sheet-top h2 { font-size: 24px; font-weight: 750; letter-spacing: -.02em; margin: 0; }
+  .tune-row { display: flex; align-items: center; gap: 12px; width: 100%; margin-bottom: 8px; padding: 12px 14px;
+    border-radius: 16px; background: var(--card); color: var(--text); text-align: left; }
+  .tune-pair { display: flex; flex: none; }
+  .tune-pair i { width: 26px; height: 26px; border-radius: 50%; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .14); }
+  .tune-pair i + i { margin-left: -8px; }
+  .tune-name { flex: 1; font-weight: 600; }
+  .tune-status { font-size: 13px; color: var(--faint); }
+  .tune-status.done { color: var(--good); }
+  .tune-add { margin-top: 12px; display: grid; gap: 10px; }
+  .tune-add[hidden] { display: none; }
+  .tune-add input[type=text] { font: inherit; padding: 12px 14px; border-radius: 12px; border: 1px solid var(--line);
+    background: var(--raised); color: var(--text); }
+  .tune-add input[type=color] { width: 56px; height: 44px; border: 0; background: none; padding: 0; }
+  .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin: 14px 0 12px; }
+  .swatch-big { height: 120px; border-radius: 20px; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .14); }
+  .pair .caption { min-height: 0; margin: 8px 0 0; text-align: center; }
+  .seen { display: flex; align-items: center; gap: 10px; margin: 0 0 14px; font-size: 13px; color: var(--muted); }
+  .seen i { width: 22px; height: 22px; flex: none; border-radius: 50%; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .14); }
+  .wide { width: 100%; margin-top: 10px; }
 </style>
 </head>
 <body>
@@ -447,6 +477,18 @@
         <button class="chip" data-style="cinema" role="radio">Cinema</button>
       </div>
       <p class="caption" id="style-caption"></p>
+      <div class="tune" id="tune-entry" hidden>
+        <div class="tune-line">
+          <div>
+            <div class="tune-title">Colour matching</div>
+            <p class="caption" id="tune-caption"></p>
+          </div>
+          <div class="row">
+            <button class="chip" id="tune-toggle" aria-pressed="false">On</button>
+            <button class="chip" id="tune-open">Match</button>
+          </div>
+        </div>
+      </div>
     </div>
   </section>
 
@@ -510,6 +552,58 @@
     </div>
   </div>
 </div>
+
+<section class="sheet" id="tune-list" hidden>
+  <div class="sheet-card">
+    <div class="sheet-top">
+      <h2>Colour matching</h2>
+      <button id="tune-close" class="primary">Done</button>
+    </div>
+    <p class="caption">Look at the bulb and the screen side by side, then match each colour by eye. Red, green and blue are already exact.</p>
+    <div id="tune-groups"></div>
+    <button id="tune-add-open" class="chip wide">Add colour</button>
+    <div class="tune-add" id="tune-add" hidden>
+      <input id="tune-new-name" type="text" maxlength="24" placeholder="Name, for example Brick" aria-label="Colour name">
+      <input id="tune-new-colour" type="color" value="#ff8800" aria-label="Colour on the screen">
+      <div class="row">
+        <button id="tune-add-cancel">Cancel</button>
+        <button id="tune-add-ok" class="primary">Add</button>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="sheet" id="tune-edit" hidden>
+  <div class="sheet-card">
+    <div class="sheet-top">
+      <h2 id="tune-edit-title"></h2>
+      <button id="tune-edit-back" class="ghost">Close</button>
+    </div>
+    <div class="pair">
+      <div><div class="swatch-big" id="tune-swatch-screen"></div><p class="caption" id="tune-screen-cap"></p></div>
+      <div><div class="swatch-big" id="tune-swatch-bulb"></div><p class="caption">Bulb</p></div>
+    </div>
+    <div class="seen"><i id="tune-swatch-seen"></i><span id="tune-seen-text"></span></div>
+    <button id="tune-measure" class="chip wide" hidden>Camera sees it</button>
+    <div class="field">
+      <div class="field-top"><span>Shade</span><b id="tune-shade-out"></b></div>
+      <input type="range" id="tune-shade" min="-45" max="45" step="1" value="0" aria-label="Shade">
+    </div>
+    <div class="field">
+      <div class="field-top"><span>Richness</span><b id="tune-richness-out"></b></div>
+      <input type="range" id="tune-richness" min="50" max="150" step="1" value="100" aria-label="Richness">
+    </div>
+    <div class="field">
+      <div class="field-top"><span>Brightness</span><b id="tune-bright-out"></b></div>
+      <input type="range" id="tune-bright" min="30" max="150" step="1" value="100" aria-label="Brightness">
+    </div>
+    <div class="row">
+      <button id="tune-reset">Reset</button>
+      <button id="tune-save" class="primary">Save</button>
+    </div>
+    <button id="tune-next" class="chip wide">Save and next</button>
+  </div>
+</section>
 
 <script src="lightcore.js"></script>
 <script>
@@ -634,6 +728,22 @@ let scene = null;             // the scene last started here
 let quietUntil = 0;           // a stop this page asked for, to set a colour: no "Stopped" message
 try { calibration = Calibration.fromJSON(JSON.parse(localStorage.getItem("calibration"))); } catch (e) {}
 try { area = JSON.parse(localStorage.getItem("area")) || area; } catch (e) {}
+// Colours matched by eye. Red, green and blue are already exact, so they are not here.
+const MATCH_CATALOG = [
+  { id: "orange", name: "Orange", group: "Spectrum", key: [255, 128, 0] },
+  { id: "yellow", name: "Yellow", group: "Spectrum", key: [255, 255, 0] },
+  { id: "lime", name: "Lime", group: "Spectrum", key: [128, 255, 0] },
+  { id: "spring", name: "Spring green", group: "Spectrum", key: [0, 255, 128] },
+  { id: "cyan", name: "Cyan", group: "Spectrum", key: [0, 255, 255] },
+  { id: "sky", name: "Sky blue", group: "Spectrum", key: [0, 128, 255] },
+  { id: "violet", name: "Violet", group: "Spectrum", key: [128, 0, 255] },
+  { id: "magenta", name: "Magenta", group: "Spectrum", key: [255, 0, 255] },
+  { id: "pink", name: "Pink", group: "Spectrum", key: [255, 0, 128] },
+  { id: "skin", name: "Skin", group: "Film tones", key: [230, 180, 150] },
+  { id: "amber", name: "Sunset amber", group: "Film tones", key: [255, 150, 50] },
+  { id: "teal", name: "Deep teal", group: "Film tones", key: [0, 110, 110] },
+];
+let tuning = loadTuning();  // { on, saved: { id: { key, bulb, seen?, shade, richness, bright } }, custom: [{ id, name, key }] }
 
 // Everything the background sync needs, sent whenever any of it changes.
 function configure(giveBack = true) {
@@ -641,6 +751,7 @@ function configure(giveBack = true) {
   if (chosen) Object.assign(s, { ip: chosen.ip, name: chosen.name, whiteOnly: chosen.kind === "white only" });
   if (chosen && original && giveBack) s.restore = pilotParams(original);
   if (calibration.matrix) s.calibration = calibration.toJSON();
+  s.tuning = tuningPayload();
   Native.configure(JSON.stringify(s));
 }
 
@@ -715,6 +826,7 @@ function showBulb() {
   $("bulb-name").textContent = chosen ? chosen.name.replace(/^WiZ bulb /, "Bulb ") : "No bulb";
   $("bulb-dot").classList.toggle("on", !!chosen);
   renderScenes();
+  showTuning();
 }
 
 async function openPicker(canClose) {
@@ -1108,6 +1220,228 @@ for (const b of document.querySelectorAll("[data-feel]")) {
 for (const b of document.querySelectorAll("[data-style]")) {
   b.onclick = () => { look = b.dataset.style; localStorage.setItem("style", look); showStyle(); configure(); };
 }
+
+/* ----------------------------------------------------- colour matching */
+// Each saved match: the screen colour, what the camera saw for it (if measured), and the colour
+// the bulb should make. Shared by every mode; Core.Tuning reads it from configure().
+
+function loadTuning() {
+  let t = {};
+  try { t = JSON.parse(localStorage.getItem("tuning")) || {}; } catch (e) {}
+  return {
+    on: t.on !== false,
+    saved: t.saved && typeof t.saved === "object" ? t.saved : {},
+    custom: Array.isArray(t.custom) ? t.custom : [],
+  };
+}
+function saveTuningState() { localStorage.setItem("tuning", JSON.stringify(tuning)); }
+function matchable() {
+  return MATCH_CATALOG.concat(tuning.custom.map((c) => ({ id: c.id, name: c.name, key: c.key, group: "Your colours" })));
+}
+function matchedCount() { return MATCH_CATALOG.filter((c) => tuning.saved[c.id]).length; }
+function tuningPayload() {
+  const entries = [];
+  for (const c of matchable()) {
+    const m = tuning.saved[c.id];
+    if (!m) continue;
+    const e = { key: c.key, bulb: m.bulb };
+    if (m.seen) e.seen = m.seen;
+    entries.push(e);
+  }
+  return { on: tuning.on, entries };
+}
+const hexOf = (rgb) => LightCore.toHex(rgb);
+function rgbOfHex(hex) { return [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16)); }
+function rgbToHsv([r, g, b]) {
+  r /= 255; g /= 255; b /= 255;
+  const max = Math.max(r, g, b), min = Math.min(r, g, b), d = max - min;
+  let h = 0;
+  if (d > 0) {
+    if (max === r) h = (g - b) / d;
+    else if (max === g) h = (b - r) / d + 2;
+    else h = (r - g) / d + 4;
+    h = ((((h * 60) % 360) + 360) % 360) / 360;
+  }
+  return [h, max === 0 ? 0 : d / max, max];
+}
+function makeEl(tag, cls, text) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text != null) e.textContent = text;
+  return e;
+}
+
+function showTuning() {
+  $("tune-entry").hidden = !chosen || chosen.kind === "white only";
+  $("tune-toggle").textContent = tuning.on ? "On" : "Off";
+  $("tune-toggle").classList.toggle("on", tuning.on);
+  $("tune-toggle").setAttribute("aria-pressed", String(tuning.on));
+  $("tune-caption").textContent = matchedCount() + " of " + MATCH_CATALOG.length + " matched. " +
+    (tuning.on ? "Bulb colours follow your matches." : "Off, so colours are as before.");
+}
+$("tune-toggle").onclick = () => { tuning.on = !tuning.on; saveTuningState(); showTuning(); configure(); };
+$("tune-open").onclick = openTuneList;
+
+function openTuneList() {
+  if (!chosen) { say("No bulb chosen. Tap the bulb at the top to pick one."); return; }
+  if (calibrating) { say("Finish calibration first."); return; }
+  $("tune-add").hidden = true;
+  renderTuneList();
+  $("tune-list").hidden = false;
+  window.scrollTo(0, 0);
+}
+$("tune-close").onclick = () => { $("tune-list").hidden = true; showTuning(); };
+function renderTuneList() {
+  const box = $("tune-groups");
+  box.replaceChildren();
+  for (const group of ["Spectrum", "Film tones"]) {
+    box.append(makeEl("div", "label gap", group));
+    for (const c of MATCH_CATALOG) if (c.group === group) box.append(tuneRow(c));
+  }
+  box.append(makeEl("div", "label gap", "Your colours"));
+  for (const c of tuning.custom) box.append(tuneRow(c));
+  if (!tuning.custom.length) box.append(makeEl("p", "caption", "Add a colour you use often, such as a brand or a room colour."));
+}
+function tuneRow(c) {
+  const m = tuning.saved[c.id];
+  const row = makeEl("button", "tune-row");
+  const pair = makeEl("span", "tune-pair");
+  const screen = makeEl("i"), bulb = makeEl("i");
+  screen.style.background = hexOf(c.key);
+  bulb.style.background = hexOf(m ? m.bulb : c.key);
+  pair.append(screen, bulb);
+  row.append(pair, makeEl("span", "tune-name", c.name),
+    makeEl("span", m ? "tune-status done" : "tune-status", m ? "Matched" : "Default"));
+  row.onclick = () => openTuneEdit(c.id);
+  return row;
+}
+
+$("tune-add-open").onclick = () => { $("tune-add").hidden = false; $("tune-new-name").focus(); };
+$("tune-add-cancel").onclick = () => { $("tune-add").hidden = true; };
+$("tune-add-ok").onclick = () => {
+  const name = $("tune-new-name").value.trim();
+  if (!name) { say("Give the colour a name first."); return; }
+  const id = "custom-" + Date.now().toString(36);
+  tuning.custom.push({ id, name, key: rgbOfHex($("tune-new-colour").value) });
+  saveTuningState();
+  $("tune-new-name").value = "";
+  openTuneEdit(id);
+};
+
+// Matching one colour. The bulb follows the sliders, sent at most ten times a second.
+let editing = null;     // the colour being matched
+let editSeen = null;    // what the camera saw for it, once measured
+let editRgb = null;     // the bulb colour the sliders make now
+let sendTimer = null;   // a bulb command waiting its turn
+let lastSent = 0;
+
+function openTuneEdit(id) {
+  if (!chosen) return;
+  if (calibrating) { say("Finish calibration first."); return; }
+  const c = matchable().find((x) => x.id === id);
+  if (!c) return;
+  editing = c;
+  const m = tuning.saved[id] || {};
+  editSeen = m.seen || null;
+  $("tune-shade").value = m.shade || 0;
+  $("tune-richness").value = m.richness || 100;
+  $("tune-bright").value = m.bright || 100;
+  $("tune-edit-title").textContent = c.name;
+  $("tune-list").hidden = true;
+  $("tune-edit").hidden = false;
+  // Hold the running mode still while matching; the TV, if open, shows this colour.
+  Native.calibrating(true);
+  const onTv = screenOpen();
+  if (onTv) Native.setPattern(hexOf(c.key));
+  $("tune-screen-cap").textContent = onTv ? "On the TV" : "On this screen";
+  $("tune-measure").hidden = !(svc.running && svc.mode === "camera" && onTv);
+  refreshEdit();
+}
+function editBulb() {
+  const [h, s, v] = rgbToHsv(editing.key);
+  const shade = Number($("tune-shade").value);
+  const rich = Number($("tune-richness").value) / 100;
+  const bright = Number($("tune-bright").value) / 100;
+  return LightCore.hsvToRgb((h * 360 + shade + 360) % 360, Math.min(1, s * rich), Math.min(1, v * bright))
+    .map((c) => Math.max(0, Math.min(255, Math.round(c))));
+}
+function refreshEdit() {
+  if (!editing) return;
+  const shade = Number($("tune-shade").value);
+  $("tune-shade-out").textContent = (shade > 0 ? "+" : "") + shade + "°";
+  $("tune-richness-out").textContent = $("tune-richness").value + "%";
+  $("tune-bright-out").textContent = $("tune-bright").value + "%";
+  editRgb = editBulb();
+  $("tune-swatch-bulb").style.background = hexOf(editRgb);
+  $("tune-swatch-screen").style.background = hexOf(editing.key);
+  $("tune-swatch-seen").style.background = editSeen ? hexOf(editSeen) : "transparent";
+  $("tune-seen-text").textContent = editSeen
+    ? "Camera saw " + hexOf(editSeen) + ". Camera mode matches on this."
+    : "Camera mode uses the screen colour until the camera has seen it.";
+  scheduleBulb();
+}
+function scheduleBulb() {
+  if (sendTimer || !chosen) return;
+  sendTimer = setTimeout(() => {
+    sendTimer = null;
+    lastSent = Date.now();
+    if (editing && editRgb && chosen) fire(chosen.ip, rgbParams(editRgb));
+  }, Math.max(0, lastSent + 100 - Date.now()));
+}
+for (const id of ["tune-shade", "tune-richness", "tune-bright"]) $(id).oninput = refreshEdit;
+
+$("tune-measure").onclick = () => {
+  let rgb = null;
+  try { rgb = JSON.parse(Native.measured()); } catch (e) {}
+  if (!Array.isArray(rgb)) { say("The camera can't see the TV yet. Check the calibration page is open on the TV."); return; }
+  editSeen = rgb;
+  refreshEdit();
+};
+
+function saveEdit() {
+  const c = editing;
+  if (!c) return;
+  const entry = {
+    key: c.key, bulb: editRgb || editBulb(),
+    shade: Number($("tune-shade").value), richness: Number($("tune-richness").value), bright: Number($("tune-bright").value),
+  };
+  if (editSeen) entry.seen = editSeen;
+  tuning.saved[c.id] = entry;
+  saveTuningState();
+  configure();
+}
+function closeTuneEdit() {
+  clearTimeout(sendTimer);
+  sendTimer = null;
+  if (editing && screenOpen()) Native.setPattern(PATTERNS.white);
+  editing = null;
+  editRgb = null;
+  $("tune-edit").hidden = true;
+  Native.calibrating(false);
+  renderTuneList();
+  $("tune-list").hidden = false;
+}
+$("tune-edit-back").onclick = closeTuneEdit;
+$("tune-save").onclick = () => { saveEdit(); closeTuneEdit(); showTuning(); };
+$("tune-next").onclick = () => {
+  const done = editing && editing.id;
+  saveEdit();
+  closeTuneEdit();
+  showTuning();
+  const todo = matchable().find((c) => !tuning.saved[c.id] && c.id !== done);
+  if (todo) openTuneEdit(todo.id); else say("Every colour is matched.");
+};
+$("tune-reset").onclick = () => {
+  if (!editing) return;
+  delete tuning.saved[editing.id];
+  saveTuningState();
+  configure();
+  editSeen = null;
+  $("tune-shade").value = 0;
+  $("tune-richness").value = 100;
+  $("tune-bright").value = 100;
+  refreshEdit();
+};
 
 /* ------------------------------------------------------- in background */
 function showBackground() {

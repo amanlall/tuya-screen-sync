@@ -338,6 +338,13 @@ public class MainActivity extends Activity {
             return SyncService.thumb();
         }
 
+        /** The colour the camera last measured, as "[r,g,b]", or "" when there is none. */
+        @JavascriptInterface
+        public String measured() {
+            int[] c = SyncService.measured();
+            return c == null ? "" : "[" + c[0] + "," + c[1] + "," + c[2] + "]";
+        }
+
         @JavascriptInterface
         public void calibrating(boolean on) {
             SyncService.calibrating(on);

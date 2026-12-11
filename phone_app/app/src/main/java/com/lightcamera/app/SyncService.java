@@ -25,6 +25,7 @@ import android.os.SystemClock;
 import android.util.Base64;
 
 import org.json.JSONArray;
+import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
@@ -70,6 +71,8 @@ public class SyncService extends Service {
         final Core.Style style;
         final double[] box;
         final Core.Calibration calibration;
+        /** Colour matches made by eye, or null when they are off or there are none. */
+        final Core.Tuning tuning;
         final JSONObject json;
 
         Settings(JSONObject j) {
@@ -93,6 +96,31 @@ public class SyncService extends Service {
             y = Math.max(0, Math.min(0.95, y));
             box = new double[] {x, y, Math.max(0.05, Math.min(1 - x, w)), Math.max(0.05, Math.min(1 - y, h))};
             calibration = calibration(j.optJSONObject("calibration"));
+            tuning = tuning(j.optJSONObject("tuning"));
+        }
+
+        /** {"on": true, "entries": [{"key": [r,g,b], "seen": [r,g,b] (optional), "bulb": [r,g,b]}]} */
+        private static Core.Tuning tuning(JSONObject t) {
+            if (t == null || !t.optBoolean("on")) return null;
+            JSONArray list = t.optJSONArray("entries");
+            if (list == null) return null;
+            Core.Tuning.Match[] matches = new Core.Tuning.Match[list.length()];
+            int count = 0;
+            for (int i = 0; i < list.length(); i++) {
+                try {
+                    JSONObject e = list.getJSONObject(i);
+                    JSONArray seen = e.optJSONArray("seen");
+                    matches[count++] = new Core.Tuning.Match(rgb(e.getJSONArray("key")),
+                            seen == null ? null : rgb(seen), rgb(e.getJSONArray("bulb")));
+                } catch (Exception ignored) {
+                    // A broken entry is left out; the others still apply.
+                }
+            }
+            return new Core.Tuning(java.util.Arrays.copyOf(matches, count));
+        }
+
+        private static int[] rgb(JSONArray a) throws JSONException {
+            return new int[] {Core.clamp(a.getDouble(0)), Core.clamp(a.getDouble(1)), Core.clamp(a.getDouble(2))};
         }
 
         private static Core.Calibration calibration(JSONObject c) {
@@ -143,6 +171,15 @@ public class SyncService extends Service {
         synchronized (s.sync) {
             if (on) s.sync.startCalibration(600);
             else s.sync.endCalibration();
+        }
+    }
+
+    /** The colour the camera measured last, even while matching pauses the bulb; null if none. */
+    static int[] measured() {
+        SyncService s = running;
+        if (s == null) return null;
+        synchronized (s.sync) {
+            return s.sync.measured();
         }
     }
 
@@ -438,10 +475,10 @@ public class SyncService extends Service {
         lastLooked = now;
         // Only the box is read (camera), or the video inside any black bars (screen).
         double[] area = isCamera ? settings.box : Pictures.content(picture, 24);
-        handle(Pictures.shrink(picture, area, Pictures.WIDTH, Pictures.HEIGHT), now);
+        handle(Pictures.shrink(picture, area, Pictures.WIDTH, Pictures.HEIGHT), now, isCamera);
     }
 
-    private void handle(int[] thumb, double now) {
+    private void handle(int[] thumb, double now, boolean camera) {
         Settings s = settings;
         synchronized (sync) {
             if (s != applied) {
@@ -450,8 +487,11 @@ public class SyncService extends Service {
                 sync.calibration = s.calibration;
                 sync.feel = s.feel;
                 sync.style = s.style;
+                sync.tuning = s.tuning;
                 applied = s;
             }
+            // Camera mode matches on what the camera saw; the screen matches on its own colour.
+            sync.tuneBySeen = camera;
             lastThumb = thumb;
             int[] colour = sync.handle(thumb);
             if (colour != null) shown = colour;
@@ -514,6 +554,7 @@ public class SyncService extends Service {
                             sync.calibration = s.calibration;
                             sync.feel = s.feel;
                             sync.style = s.style;
+                            sync.tuning = s.tuning;
                             applied = s;
                         }
                         sync.show(colour);

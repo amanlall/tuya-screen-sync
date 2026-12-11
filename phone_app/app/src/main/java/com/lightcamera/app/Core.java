@@ -283,6 +283,106 @@ final class Core {
     static final double CINEMA_LEVEL = 0.55;
     static final int CINEMA_WARMER = 1000;
 
+    /**
+     * Colour matches made by eye. Each match says: this colour on the screen
+     * (or, for the camera, this colour as the camera saw it) should come out of
+     * the bulb as this one. A colour in between is bent by the nearest matches,
+     * weighted by inverse distance, so a saved colour comes out exactly as set.
+     * Pure red, green and blue are pinned, and greys are never touched.
+     */
+    static final class Tuning {
+        /** Brightness counts for this much, against hue and richness, when measuring nearness. */
+        private static final double BRIGHTNESS_WEIGHT = 0.5;
+        /** Below GREY_BELOW richness a colour is left alone; the change fades in to GREY_ABOVE. */
+        private static final double GREY_BELOW = 0.10, GREY_ABOVE = 0.20;
+        private static final double MAX_RATIO = 4;
+
+        /** One match. seen is null when the camera has not measured it. */
+        static final class Match {
+            final int[] key, seen, bulb;
+
+            Match(int[] key, int[] seen, int[] bulb) {
+                this.key = key;
+                this.seen = seen;
+                this.bulb = bulb;
+            }
+        }
+
+        private final Match[] matches;
+        private final boolean active;
+
+        /** With no user matches nothing changes; the pinned primaries only matter alongside some. */
+        Tuning(Match[] userMatches) {
+            active = userMatches.length > 0;
+            matches = new Match[userMatches.length + 3];
+            System.arraycopy(userMatches, 0, matches, 0, userMatches.length);
+            int[][] primaries = {{255, 0, 0}, {0, 255, 0}, {0, 0, 255}};
+            for (int i = 0; i < primaries.length; i++) {
+                matches[userMatches.length + i] = new Match(primaries[i], null, primaries[i]);
+            }
+        }
+
+        /**
+         * The colour to send for an on-screen colour, or with bySeen the colour
+         * the camera measured. Returns rgb itself when there are no matches.
+         */
+        int[] apply(int[] rgb, boolean bySeen) {
+            if (!active) return rgb;
+            double[] hsv = hsv(rgb[0] / 255.0, rgb[1] / 255.0, rgb[2] / 255.0);
+            double h = hsv[0] * 360, s = hsv[1], v = hsv[2];
+            double[] at = point(h, s, v);
+            double weights = 0, hueShift = 0, richer = 0, brighter = 0;
+            for (Match m : matches) {
+                int[] source = bySeen && m.seen != null ? m.seen : m.key;
+                double[] from = hsv(source[0] / 255.0, source[1] / 255.0, source[2] / 255.0);
+                double[] p = point(from[0] * 360, from[1], from[2]);
+                double d2 = sq(at[0] - p[0]) + sq(at[1] - p[1]) + sq(at[2] - p[2]);
+                if (d2 < 1e-12) return m.bulb.clone();
+                double[] to = hsv(m.bulb[0] / 255.0, m.bulb[1] / 255.0, m.bulb[2] / 255.0);
+                // Hue has no meaning for a grey, so a grey on either side moves no hue.
+                boolean grey = from[1] < GREY_BELOW || to[1] < GREY_BELOW;
+                double w = 1 / d2;
+                weights += w;
+                hueShift += w * (grey ? 0 : wrap(to[0] * 360 - from[0] * 360));
+                richer += w * bound(to[1] / Math.max(from[1], 0.05), MAX_RATIO);
+                brighter += w * bound(to[2] / Math.max(from[2], 0.05), MAX_RATIO);
+            }
+            int[] tuned = hsvToRgb(h + hueShift / weights, clamp01(s * richer / weights),
+                    clamp01(v * brighter / weights));
+            // Greys and near-greys stay as they are, fading in above GREY_BELOW.
+            double amount = clamp01((s - GREY_BELOW) / (GREY_ABOVE - GREY_BELOW));
+            int[] result = new int[3];
+            for (int i = 0; i < 3; i++) {
+                result[i] = round(rgb[i] + (tuned[i] - rgb[i]) * amount);
+            }
+            return result;
+        }
+
+        /** Hue in degrees, richness and brightness as a point on a plane, so hue wraps round. */
+        private static double[] point(double hueDegrees, double s, double v) {
+            double a = Math.toRadians(hueDegrees);
+            return new double[] {s * Math.cos(a), s * Math.sin(a), v * BRIGHTNESS_WEIGHT};
+        }
+
+        /** Degrees into -180 to 180. */
+        private static double wrap(double degrees) {
+            return ((degrees % 360) + 540) % 360 - 180;
+        }
+
+        private static double sq(double x) {
+            return x * x;
+        }
+
+        private static double clamp01(double x) {
+            return Math.max(0, Math.min(1, x));
+        }
+
+        /** Keeps a ratio between 0 and limit. */
+        private static double bound(double x, double limit) {
+            return Math.max(0, Math.min(limit, x));
+        }
+    }
+
     /** Turns thumbnails into bulb commands, at most one per minInterval seconds. */
     static final class Sync {
         private static final int OFF_COMMAND = 0, RGB = 1, WHITE = 2;
@@ -297,8 +397,14 @@ final class Core {
         boolean whiteOnly;
         Feel feel = Feel.INSTANT;
         Style style = Style.NATURAL;
+        /** Colour matches, or null for none. */
+        Tuning tuning;
+        /** Match on what the camera saw (camera mode), not the colour on the screen. */
+        boolean tuneBySeen;
         private double pausedUntil;
         private double[] smoothed;
+        // The last colour measured, kept even while paused, so the matching screen can read it.
+        private int[] measured;
         // A fade in progress: where it is heading, where it is now, and when.
         private int[] target;
         private double[] faded;
@@ -371,11 +477,17 @@ final class Core {
             return new Analysis(new int[] {clamp(colour[0] * scale), clamp(colour[1] * scale), clamp(colour[2] * scale)}, level);
         }
 
+        /** The last colour the camera measured, even while paused, or null. */
+        int[] measured() {
+            return measured == null ? null : measured.clone();
+        }
+
         /** One picture. Returns the colour shown, or null while paused. */
         int[] handle(int[] frame) {
-            if (clock.seconds() < pausedUntil) return null;
             Analysis analysis = analyse(frame);
             int[] colour = analysis.colour;
+            measured = colour.clone();
+            if (clock.seconds() < pausedUntil) return null;
             double[] previous = smoothed;
             // Jump straight to a real change; only smooth out camera flicker.
             if (previous == null || distance(colour[0], colour[1], colour[2], previous[0], previous[1], previous[2]) > 8) {
@@ -395,14 +507,20 @@ final class Core {
                 return new int[] {0, 0, 0};
             }
             if (colourful && !whiteOnly) {
-                deliver(new int[] {RGB, r, g, b}, true);
-            } else {
-                int peak = Math.max(Math.max(r, g), Math.max(b, 1));
-                // Redder greys get a warmer white, bluer ones a cooler white.
-                int temp = clamp(6000 - ((double) (r - b) / peak) * 12000, 2700, 6500);
-                deliver(new int[] {WHITE, temp, clamp(peak / 255.0 * 100, 10, 100)}, true);
+                int[] tuned = tune(new int[] {r, g, b}, tuneBySeen);
+                deliver(new int[] {RGB, tuned[0], tuned[1], tuned[2]}, true);
+                return tuned;
             }
+            int peak = Math.max(Math.max(r, g), Math.max(b, 1));
+            // Redder greys get a warmer white, bluer ones a cooler white.
+            int temp = clamp(6000 - ((double) (r - b) / peak) * 12000, 2700, 6500);
+            deliver(new int[] {WHITE, temp, clamp(peak / 255.0 * 100, 10, 100)}, true);
             return new int[] {r, g, b};
+        }
+
+        /** The colour after any matches made by eye. */
+        private int[] tune(int[] rgb, boolean bySeen) {
+            return tuning == null ? rgb : tuning.apply(rgb, bySeen);
         }
 
         /** A colour worked out elsewhere (music mode), under the same limits. */
@@ -411,7 +529,9 @@ final class Core {
             int r = clamp(rgb[0]), g = clamp(rgb[1]), b = clamp(rgb[2]);
             // Never the quick way: music would flash on every drum hit.
             if (!whiteOnly) {
-                deliver(new int[] {RGB, r, g, b}, false);
+                // Music always matches on the screen colour, never on what a camera saw.
+                int[] tuned = tune(new int[] {r, g, b}, false);
+                deliver(new int[] {RGB, tuned[0], tuned[1], tuned[2]}, false);
                 return;
             }
             int peak = Math.max(Math.max(r, g), Math.max(b, 1));

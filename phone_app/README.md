@@ -42,6 +42,21 @@ For Camera, Phone screen and Music:
 Whatever the style, black goes dark at once, and the bulb never gets more
 than 10 commands a second.
 
+## Colour matching
+
+Red, green and blue already come out exactly. Other colours can drift, because
+a camera and a bulb each see colour a little differently. Colour matching fixes
+that by eye: open **Light style > Colour matching**, pick a colour (nine spectrum
+hues, three film tones, or one of your own) and match the bulb to the screen.
+Shade, richness and brightness are sliders, and the bulb follows them as you move.
+
+- Matches are shared by every mode and kept on this phone.
+- Camera mode can also record what the camera saw for a colour ("Camera sees
+  it", with the calibration page open on the TV), and then matches on that.
+- A running mode pauses while you match and carries on afterwards.
+- Colours without a match are left as they are, and so are black and greys.
+- The switch turns all matches off. Matching is not offered for white-only bulbs.
+
 ## Use
 
 1. Open the app. It finds the bulb (or lets you pick one with Blink and Use).
