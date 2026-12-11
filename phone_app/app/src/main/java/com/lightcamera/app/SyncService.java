@@ -592,7 +592,7 @@ public class SyncService extends Service {
             }
             // A still screen sends no pictures; look at the last one again so
             // a lost UDP packet is still made up for.
-            if (screen != null && lastThumb != null && now - lastLooked > 1.5) handle(lastThumb, now);
+            if (screen != null && lastThumb != null && now - lastLooked > 1.5) handle(lastThumb, now, false);
 
             Listener l = listener;
             if (l != null) l.status(statusJson());
